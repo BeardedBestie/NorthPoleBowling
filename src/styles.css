@@ -170,7 +170,7 @@ body.splash-active #splash-overlay {
 }
 
 @keyframes neonSubtleFlicker {
-  0%, 19%, 21%, 54%, 56%, 82%, 84%, 100% {
+  0%, 27%, 29%, 61%, 63%, 88%, 90%, 100% {
     opacity: 1;
     text-shadow:
       0 0 6px #ffffff,
@@ -179,19 +179,23 @@ body.splash-active #splash-overlay {
       0 0 48px #d90429,
       0 0 76px rgba(255, 30, 66, 0.75);
   }
-  20%, 55% {
-    opacity: 0.88;
+  28%, 62% {
+    opacity: 0.94;
     text-shadow:
-      0 0 4px #ffe6ec,
-      0 0 10px #ff3b5c,
-      0 0 20px #d90429;
-  }
-  83% {
-    opacity: 0.92;
-    text-shadow:
-      0 0 5px #fff0f4,
+      0 0 5px #fff5f8,
       0 0 12px #ff3b5c,
-      0 0 24px #ff1e42;
+      0 0 24px #ff1e42,
+      0 0 40px #d90429,
+      0 0 64px rgba(255, 30, 66, 0.65);
+  }
+  89% {
+    opacity: 0.96;
+    text-shadow:
+      0 0 6px #fff8fa,
+      0 0 13px #ff3b5c,
+      0 0 26px #ff1e42,
+      0 0 44px #d90429,
+      0 0 70px rgba(255, 30, 66, 0.7);
   }
 }
 
@@ -422,13 +426,15 @@ body.splash-active #splash-overlay {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px 4px;
+  padding: 6px 14px 4px;
   background: linear-gradient(180deg, #1b5e3c 0%, #103b25 100%);
   border-right: 2px solid #e5b752;
   color: #fff5d6;
   font-size: 0.86rem;
   font-weight: 600;
-  min-width: 84px;
+  min-width: 104px;
+  white-space: nowrap;
+  flex-shrink: 0;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
 }
 
@@ -444,10 +450,19 @@ body.splash-active #splash-overlay {
 .frames-grid {
   display: flex;
   padding-top: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-behavior: smooth;
+  min-width: 0;
+}
+
+.frames-grid::-webkit-scrollbar {
+  display: none;
 }
 
 .frame-cell {
   width: 44px;
+  flex-shrink: 0;
   border-right: 1px solid rgba(255, 214, 128, 0.24);
   display: flex;
   flex-direction: column;
@@ -507,6 +522,7 @@ body.splash-active #splash-overlay {
 
 .total-box {
   min-width: 62px;
+  flex-shrink: 0;
   padding: 6px 10px 4px;
   background: linear-gradient(180deg, #c81d32 0%, #8a0f1f 100%);
   border-left: 2px solid #e5b752;
@@ -1672,7 +1688,13 @@ html, body {
 
   .bowling-scorecard {
     max-width: 100%;
-    overflow-x: auto;
+    overflow: hidden;
+  }
+
+  .player-ribbon {
+    min-width: 88px;
+    padding: 5px 10px 4px;
+    font-size: 0.78rem;
   }
 
   .frame-cell {

@@ -399,7 +399,8 @@ export function buildAlleyScene(scene) {
   dirLight.shadow.camera.right = 10;
   dirLight.shadow.camera.top = 12;
   dirLight.shadow.camera.bottom = -16;
-  dirLight.shadow.bias = -0.0005;
+  dirLight.shadow.bias = -0.0004;
+  dirLight.shadow.normalBias = 0.03;
   scene.add(dirLight);
 
   const pinSpot = new THREE.SpotLight('#fff0d1', 2.5, 24, Math.PI / 4, 0.45, 1.2);

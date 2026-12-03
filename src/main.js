@@ -306,6 +306,17 @@ function renderScorecard() {
 
   scoreTotalEl.textContent = String(scorecard.getTotalScore());
 
+  // On narrow mobile screens, automatically advance/scroll frames right so the active frame
+  // (and late frames 7-10) stay cleanly in view while earlier left frames scroll off!
+  if (framesGrid.scrollWidth > framesGrid.clientWidth) {
+    const activeCell = framesGrid.children[Math.min(9, scorecard.frameIndex)];
+    if (activeCell) {
+      const targetRight = activeCell.offsetLeft + activeCell.offsetWidth + 16;
+      const desiredScroll = Math.max(0, targetRight - framesGrid.clientWidth);
+      framesGrid.scrollLeft = desiredScroll;
+    }
+  }
+
   // Render multiplayer tabs when 2+ players are in the game
   if (playerTabsEl) {
     if (players.length > 1) {
@@ -585,8 +596,19 @@ async function init() {
           transitionCameraTo('pins', 2.6);
         }
       },
-      onBuildingSmashed: () => {
-        // Stay steady in Alley View so the entire building explosion & fleeing elves stay in full view!
+      onBuildingSmashed: (side, center) => {
+        // Turn the camera from Alley View toward the exploding building so it stays dead-center even on mobile!
+        if (activeCamMode === 'dynamic') {
+          dynamicStage = 'alley';
+          camTransition = {
+            startPos: camera.position.clone(),
+            endPos: CAMERA_PRESETS.alley.pos.clone(),
+            startTarget: controls.target.clone(),
+            endTarget: new THREE.Vector3(center.x * 0.92, Math.max(1.0, center.y * 0.75), center.z),
+            t: 0,
+            speed: 3.4
+          };
+        }
       },
       onPinHit: () => {},
       onThrowSettled: ({ pinsKnocked, isGutter, smashedBuilding }) => {
