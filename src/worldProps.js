@@ -194,12 +194,13 @@ export class WorldPropsManager {
     }
 
     // 1b. Splash-only Santa's House backdrop (hidden during gameplay!)
+    // Disable dynamic shadow maps on Santa's House to eliminate shadow-frustum flicker on the splash screen
     this.splashBackdropGroup = new THREE.Group();
     const house = santasHouse.scene;
     house.traverse((o) => {
       if (o.isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
+        o.castShadow = false;
+        o.receiveShadow = false;
       }
     });
     const houseScale = 14.5;
