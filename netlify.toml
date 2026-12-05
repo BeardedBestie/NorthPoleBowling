@@ -2,6 +2,12 @@
   command = "npm run build"
   publish = "dist"
 
+[server]
+  size = "small"
+
+[server.scale]
+  min = 0
+
 [[headers]]
   for = "/models/*"
   [headers.values]
