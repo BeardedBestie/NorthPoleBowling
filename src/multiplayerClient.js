@@ -1,4 +1,6 @@
 const SESSION_STORAGE_KEY = 'npb_mp_session';
+// The server drops sockets that go quiet, so keep lobbies and post-match screens alive
+const HEARTBEAT_INTERVAL_MS = 20_000;
 
 function getWebSocketUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -14,6 +16,8 @@ export class MultiplayerClient {
     this.intentionalClose = false;
     this.reconnectAttempts = 0;
     this.reconnectTimer = null;
+    this.heartbeatTimer = null;
+    this.soloSessionPromise = null;
 
     this.room = null;
     this.playerId = null;
@@ -109,6 +113,18 @@ export class MultiplayerClient {
     }
   }
 
+  startHeartbeat() {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => this.send({ type: 'ping' }), HEARTBEAT_INTERVAL_MS);
+  }
+
+  stopHeartbeat() {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
   connect() {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
@@ -126,6 +142,7 @@ export class MultiplayerClient {
       this.connected = true;
       this.connecting = false;
       this.reconnectAttempts = 0;
+      this.startHeartbeat();
       this.emit('connection', { status: 'connected' });
 
       if (this.pendingAction) {
@@ -158,6 +175,7 @@ export class MultiplayerClient {
       this.ws = null;
       this.connected = false;
       this.connecting = false;
+      this.stopHeartbeat();
 
       if (this.intentionalClose) {
         this.emit('connection', { status: 'disconnected', code: event.code });
@@ -196,6 +214,7 @@ export class MultiplayerClient {
     this.intentionalClose = true;
     this.pendingAction = null;
     this.clearReconnectTimer();
+    this.stopHeartbeat();
     if (this.ws) {
       try {
         this.ws.close(1000, 'Client disconnect');
@@ -273,9 +292,9 @@ export class MultiplayerClient {
     }
   }
 
-  createRoom(name, bumpers = false) {
+  createRoom(name, bumpers = false, crude = true) {
     this.clearSession();
-    this.sendOrQueue({ type: 'create_room', name, bumpers: Boolean(bumpers) });
+    this.sendOrQueue({ type: 'create_room', name, bumpers: Boolean(bumpers), crude: Boolean(crude) });
   }
 
   joinRoom(roomCode, name, bumpers = false) {
@@ -376,20 +395,46 @@ export class MultiplayerClient {
     return res.json();
   }
 
-  async submitSoloScore({ playerName, score, strikes = 0, spares = 0 }) {
+  /**
+   * Asks the server for the session token a solo game needs to post its score.
+   * Called when a solo game begins; failures are swallowed and surface on submit.
+   */
+  startSoloSession() {
+    const request = fetch('/api/solo/start', {
+      method: 'POST',
+      headers: { Accept: 'application/json' }
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => (data && typeof data.sessionToken === 'string' ? data.sessionToken : null))
+      .catch(() => null);
+    this.soloSessionPromise = request;
+    // A failed request should not block a later retry
+    request.then((token) => {
+      if (!token && this.soloSessionPromise === request) this.soloSessionPromise = null;
+    });
+  }
+
+  clearSoloSession() {
+    this.soloSessionPromise = null;
+  }
+
+  hasSoloSession() {
+    return this.soloSessionPromise !== null;
+  }
+
+  /** Posts a finished solo game. The server recomputes the score from the rolls. */
+  async submitSoloScore({ playerName, rolls }) {
+    const sessionToken = this.soloSessionPromise ? await this.soloSessionPromise : null;
+    if (!sessionToken) {
+      throw new Error('Could not reach the leaderboard when this game started. Play another game to save a score.');
+    }
     const res = await fetch('/api/leaderboard', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json'
       },
-      body: JSON.stringify({
-        playerName,
-        score,
-        mode: 'solo',
-        strikes,
-        spares
-      })
+      body: JSON.stringify({ playerName, rolls: [...rolls], sessionToken })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

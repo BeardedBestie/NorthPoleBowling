@@ -5,18 +5,10 @@ import { buildAlleyScene, PIN_DECK_Z } from './alleyScene.js';
 import { ElfPinManager } from './elfManager.js';
 import { BowlingController } from './bowlingController.js';
 import { BowlingScorecard } from './bowlingScorecard.js';
-import { CartoonBloodManager, FartCloudManager } from './effects.js';
+import { CartoonBloodManager, CelebrationManager, FartCloudManager } from './effects.js';
 import { WorldPropsManager } from './worldProps.js';
 import { MultiplayerClient } from './multiplayerClient.js';
-
-const HIT_MODE_LABELS = {
-  'blown-back': 'Blown Back (Trimmed)',
-  'knock-down': 'Knock Down',
-  'falling-down': 'Falling Down',
-  'physics-pin': 'Physics Pin Fall',
-  'shatter-parts': 'Explode Into Chunks',
-  'chaos-mix': 'Random Chaos Mix'
-};
+import { AudioManager } from './audioManager.js';
 
 const CAMERA_PRESETS = {
   splash: { pos: new THREE.Vector3(-8.4, 4.3, -4.4), target: new THREE.Vector3(-11.0, 3.8, -17.5) },
@@ -43,7 +35,6 @@ function getCameraPreset(presetName) {
 const container = document.getElementById('canvas-container');
 const loadingOverlay = document.getElementById('loading-overlay');
 const loadingStatus = document.getElementById('loading-status');
-const modeSubtitle = document.getElementById('mode-subtitle');
 const statusPill = document.getElementById('status-pill');
 const framesGrid = document.getElementById('frames-grid');
 const scoreTotalEl = document.getElementById('score-total');
@@ -64,12 +55,15 @@ const powerVal = document.getElementById('power-val');
 const powerFill = document.getElementById('power-fill');
 const btnLaunch = document.getElementById('btn-launch');
 const btnHudPlayers = document.getElementById('btn-hud-players');
-const btnSweep = document.getElementById('btn-sweep');
 const btnNewGame = document.getElementById('btn-new-game');
 const btnSettingsCog = document.getElementById('btn-settings-cog');
 const settingsPopover = document.getElementById('settings-popover');
-const settingBloodToggle = document.getElementById('setting-blood-toggle');
+const settingCrudeToggle = document.getElementById('setting-crude-toggle');
+const playersCrudeToggle = document.getElementById('players-crude-toggle');
+const onlineCrudeToggle = document.getElementById('online-crude-toggle');
+const onlineCrudeRow = document.getElementById('online-crude-row');
 const settingDyncamToggle = document.getElementById('setting-dyncam-toggle');
+const settingSoundToggle = document.getElementById('setting-sound-toggle');
 
 const playersModal = document.getElementById('players-modal');
 const playersListEl = document.getElementById('players-list');
@@ -187,6 +181,18 @@ controls.update();
 const { sweeper, setBumpers, updateEnvironment } = buildAlleyScene(scene);
 const bloodManager = new CartoonBloodManager(scene);
 const fartManager = new FartCloudManager(scene, camera);
+const celebration = new CelebrationManager(scene, camera);
+const audio = new AudioManager();
+audio.setMusic('splash');
+// The grabber lifts the standing elves before the sweep and sets them back down after it
+let sweepLiftCount = 0;
+sweeper.onPhase = (phase) => {
+  if (phase === 'sweep-drop') audio.startSweep();
+  else if (phase === 'lower-standing' || phase === 'idle') audio.stopSweep();
+  if (sweepLiftCount > 0 && (phase === 'grab-lift' || phase === 'lower-standing')) {
+    audio.play(sweepLiftCount === 1 ? 'elf-lift-single' : 'elf-lift-group', { volume: 0.8 });
+  }
+};
 const worldProps = new WorldPropsManager(scene, showStatus);
 
 let inSplash = true;
@@ -197,8 +203,18 @@ let elfPortrait = null;
  * (body triangles cleanly stripped at the neck!) playing his normal idle animation on the START button.
  */
 function initElfFacePortrait() {
-  const canvas = document.getElementById('elf-portrait-canvas');
+  if (elfPortrait) return;
+  let canvas = document.getElementById('elf-portrait-canvas');
   if (!canvas || !elfManager.sourceModel) return;
+  // A canvas whose WebGL context was released cannot get a new one, so swap in a fresh canvas
+  if (canvas.dataset.contextReleased) {
+    const fresh = canvas.cloneNode(false);
+    delete fresh.dataset.contextReleased;
+    canvas.replaceWith(fresh);
+    canvas = fresh;
+  }
+  const ownedGeometries = [];
+  const ownedMaterials = [];
 
   const pScene = new THREE.Scene();
   const pCam = new THREE.PerspectiveCamera(32, 1, 0.1, 10);
@@ -239,10 +255,12 @@ function initElfFacePortrait() {
         bustGeo.setIndex(kept);
       }
       o.geometry = bustGeo;
+      ownedGeometries.push(bustGeo);
       if (o.material) {
         const m = Array.isArray(o.material) ? o.material[0].clone() : o.material.clone();
         m.side = THREE.DoubleSide;
         o.material = m;
+        ownedMaterials.push(m);
       }
     }
   });
@@ -272,13 +290,61 @@ function initElfFacePortrait() {
         pCam.lookAt(headPos.x, headPos.y + 0.12, headPos.z);
       }
       pRenderer.render(pScene, pCam);
+    },
+    // Release the second WebGL context so gameplay only holds the main one
+    dispose() {
+      mixer.stopAllAction();
+      for (const g of ownedGeometries) g.dispose();
+      for (const m of ownedMaterials) m.dispose();
+      pRenderer.dispose();
+      pRenderer.forceContextLoss();
+      canvas.dataset.contextReleased = '1';
     }
   };
 }
 
+/** Switches between the splash screen and the alley, and the resources each one needs. */
+function setSplashActive(active) {
+  inSplash = active;
+  document.body.classList.toggle('splash-active', active);
+  worldProps.setSplashBackdropVisible(active);
+  audio.setMusic(active ? 'splash' : 'game');
+  if (active) {
+    initElfFacePortrait();
+  } else if (elfPortrait) {
+    elfPortrait.dispose();
+    elfPortrait = null;
+  }
+}
+
+let toastTimer = null;
+function showToast(message, durationMs = 7000) {
+  const toast = document.getElementById('toast');
+  if (!toast) return;
+  toast.textContent = message;
+  toast.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add('hidden'), durationMs);
+}
+
+function createLocalPlayer(name) {
+  return { name, bumpers: false, consecutiveGutters: 0, scorecard: new BowlingScorecard() };
+}
+
+function resetLocalScores() {
+  for (const p of players) {
+    p.scorecard.reset();
+    p.consecutiveGutters = 0;
+  }
+  activePlayerIdx = 0;
+  // A solo game can only reach the leaderboard with a session the server issued when it began
+  if (!isOnlineMode() && players.length === 1) mpClient.startSoloSession();
+  else mpClient.clearSoloSession();
+}
+
 // Multiplayer Roster (up to 4 players, each with their own 10-Frame BowlingScorecard & Bumpers toggle!)
 const players = [
-  { name: 'Player 1', bumpers: false, scorecard: new BowlingScorecard() }
+  createLocalPlayer('Player 1')
 ];
 let activePlayerIdx = 0;
 
@@ -300,6 +366,35 @@ let leaderboardFilter = 'all';
 
 function isOnlineMode() {
   return gameMode === 'online' && mpClient.isInRoom();
+}
+
+// Crudeness: cartoon blood, elf farts, and the outhouse elf with its urinal. On unless the player turns it off.
+// In an online room the host's choice at creation applies to everyone, whatever their own setting.
+const savedCrude = localStorage.getItem('npb_crudeness') ?? localStorage.getItem('npb_blood_enabled');
+let crudePref = savedCrude !== 'false';
+
+function isCrude() {
+  if (isOnlineMode() && mpClient.room) return mpClient.room.crude !== false;
+  return crudePref;
+}
+
+function applyCrudeness() {
+  const crude = isCrude();
+  const lockedByRoom = isOnlineMode() && Boolean(mpClient.room);
+  bloodManager.setEnabled(crude);
+  worldProps.setCrude(crude);
+  if (elfManager) elfManager.crude = crude;
+  settingCrudeToggle.checked = crude;
+  settingCrudeToggle.disabled = lockedByRoom;
+  settingCrudeToggle.title = lockedByRoom ? 'Set by the room host for this match' : '';
+  playersCrudeToggle.checked = crudePref;
+  onlineCrudeToggle.checked = crudePref;
+}
+
+function setCrudePref(flag) {
+  crudePref = Boolean(flag);
+  localStorage.setItem('npb_crudeness', String(crudePref));
+  applyCrudeness();
 }
 
 function getActivePlayer() {
@@ -466,6 +561,7 @@ function updateOnlineRoomPill() {
 
 function syncPlayersFromOnlineRoom(room) {
   if (!room || !Array.isArray(room.players)) return;
+  applyCrudeness();
   players.length = 0;
   for (const rp of room.players) {
     const sc = new BowlingScorecard();
@@ -509,6 +605,7 @@ function renderLobbyModal(room) {
   } else {
     lobbyStatusText.textContent = `${connectedCount}/${room.maxPlayers} bowlers ready — Waiting for ${hostPlayer ? hostPlayer.name : 'the host'} to start!`;
   }
+  if (room.crude === false) lobbyStatusText.textContent += ' · Family-friendly room: crudeness is off.';
 
   lobbyPlayersList.innerHTML = '';
   room.players.forEach((p, idx) => {
@@ -584,6 +681,7 @@ function exitOnlineToSplash() {
   onlineViewingIdx = null;
   mpClient.leaveRoom();
   gameMode = 'local';
+  applyCrudeness();
   setUrlRoomCode(null);
   onlineLobbyModal.classList.add('hidden');
   gameoverModal.classList.add('hidden');
@@ -593,21 +691,17 @@ function exitOnlineToSplash() {
 
   // Restore clean solo player state
   players.length = 0;
-  players.push({ name: 'Player 1', bumpers: false, scorecard: new BowlingScorecard() });
+  players.push(createLocalPlayer('Player 1'));
   activePlayerIdx = 0;
   syncActivePlayerBumpers();
   renderScorecard();
 
-  inSplash = true;
-  document.body.classList.add('splash-active');
-  worldProps.setSplashBackdropVisible(true);
+  setSplashActive(true);
   transitionCameraTo('splash', 1.8);
 }
 
 function enterAlleyForOnlineMatch(room, isFreshStart = false) {
-  inSplash = false;
-  document.body.classList.remove('splash-active');
-  worldProps.setSplashBackdropVisible(false);
+  setSplashActive(false);
   modeSelectModal.classList.add('hidden');
   onlineEntryModal.classList.add('hidden');
   onlineLobbyModal.classList.add('hidden');
@@ -624,6 +718,7 @@ function enterAlleyForOnlineMatch(room, isFreshStart = false) {
   if (isFreshStart) {
     bloodManager.clearAll();
     worldProps.rebuildBuildings();
+    if (bowling) bowling.clearStrayBalls();
     elfManager.resetRack();
   } else {
     // Rejoining mid-match: reconcile standing pins & buildings
@@ -638,7 +733,6 @@ function enterAlleyForOnlineMatch(room, isFreshStart = false) {
     bowling.resetBall();
     syncOnlineControlsLock();
   }
-  syncDanceButtonUI();
   if (activeCamMode === 'dynamic') {
     dynamicStage = 'alley';
     transitionCameraTo('alley', 2.0);
@@ -682,26 +776,29 @@ function applyOnlineRollResult(msg) {
 
   onlineViewingIdx = null;
   syncPlayersFromOnlineRoom(msg.room);
+  celebrateRoll(msg);
 
   if (msg.smashedBuilding) {
     setTimeout(() => {
       elfManager.resetRack();
-      syncDanceButtonUI();
       prepareNextOnlineTurn();
     }, 1300);
     return;
   }
 
   if (msg.isGutter) {
-    elfManager.startGutterballDance();
-    syncDanceButtonUI();
+    if (msg.isDoubleGutter) {
+      elfManager.triggerFartTaunt();
+      showStatus(isCrude() ? 'DOUBLE GUTTER!! The elves let one rip!' : 'DOUBLE GUTTER!! The elves dance it off!');
+    } else {
+      elfManager.startGutterballDance();
+    }
     setTimeout(() => {
       if (msg.needsRackReset) {
         elfManager.resetRack();
       } else if (msg.standingPins) {
         elfManager.reconcileStandingMask(msg.standingPins);
       }
-      syncDanceButtonUI();
       prepareNextOnlineTurn();
     }, 2200);
     return;
@@ -720,12 +817,12 @@ function applyOnlineRollResult(msg) {
     } else if (msg.standingPins) {
       elfManager.reconcileStandingMask(msg.standingPins);
     }
-    syncDanceButtonUI();
     prepareNextOnlineTurn();
   }
 }
 
 function showOnlineGameOverModal(msg) {
+  audio.playSting('game-over-fanfare');
   const room = msg?.room || mpClient.room;
   const rankings = msg?.rankings || [...players]
     .map((p) => {
@@ -902,11 +999,13 @@ function openOnlineEntry(action, prefillCode = '') {
     onlineEntryTitle.textContent = '🌐 Create Private Room';
     onlineEntrySub.textContent = 'Start a 2–4 player online room and share the invite link.';
     onlineCodeRow.classList.add('hidden');
+    onlineCrudeRow.classList.remove('hidden');
     btnOnlineSubmit.textContent = 'Create Room';
   } else {
     onlineEntryTitle.textContent = '🔑 Join Online Room';
     onlineEntrySub.textContent = 'Enter a room code and your display name to join the lane.';
     onlineCodeRow.classList.remove('hidden');
+    onlineCrudeRow.classList.add('hidden');
     btnOnlineSubmit.textContent = 'Join Room';
     if (prefillCode) {
       onlineCodeInput.value = prefillCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
@@ -938,7 +1037,7 @@ async function checkRoomCodePreview(code) {
     if (seq !== roomCheckSeq) return;
     if (info.exists) {
       if (info.canJoin) {
-        onlineCodeStatus.textContent = `✓ Room ${info.code} ready · ${info.playerCount}/${info.maxPlayers} players in lobby`;
+        onlineCodeStatus.textContent = `✓ Room ${info.code} ready · ${info.playerCount}/${info.maxPlayers} players in lobby${info.crude === false ? ' · family-friendly' : ''}`;
         onlineCodeStatus.className = 'online-code-status ok';
       } else if (info.status !== 'lobby') {
         onlineCodeStatus.textContent = `Room ${info.code} is already in progress.`;
@@ -947,6 +1046,9 @@ async function checkRoomCodePreview(code) {
         onlineCodeStatus.textContent = `Room ${info.code} is full (${info.playerCount}/${info.maxPlayers}).`;
         onlineCodeStatus.className = 'online-code-status err';
       }
+    } else if (info.status === 429) {
+      onlineCodeStatus.textContent = 'Too many checks. Wait a moment and try again.';
+      onlineCodeStatus.className = 'online-code-status err';
     } else {
       onlineCodeStatus.textContent = `Room "${clean}" not found.`;
       onlineCodeStatus.className = 'online-code-status err';
@@ -988,15 +1090,35 @@ function advanceTurnIfFrameComplete() {
 function showStatus() {}
 
 // App State
-let autoSweep = true;
-let autoDanceEnabled = true;
-let idleDanceTimeout = 15;
+const autoSweep = true;
+const idleDanceTimeout = 15;
 let idleSeconds = 0;
 let activeCamMode = 'dynamic'; // 'dynamic' | 'alley' | 'pins' | 'overhead'
 let dynamicStage = 'alley';    // 'alley' | 'follow' | 'pins'
 let camTransition = null;
 
-const elfManager = new ElfPinManager(scene, showStatus, { bloodManager, fartManager });
+const elfManager = new ElfPinManager(scene, showStatus, { bloodManager, fartManager, audio });
+
+/** Floating letters, confetti and a jingle for a strike or a spare. */
+function celebrateRoll({ isStrike, isSpare }) {
+  if (!isStrike && !isSpare) return;
+  audio.playSting(isStrike ? 'strike-jingle' : 'spare-jingle');
+  celebration.show(isStrike ? 'Strike!' : 'Spare!');
+}
+
+/** The elves' verdict on a finished roll: laughing at a gutterball or a miss, taunting a single pin. */
+function playRollReaction({ pinsKnocked, isGutter, smashedBuilding }) {
+  if (smashedBuilding) return;
+  const standing = elfManager.getStandingCount();
+  if (standing === 0) return;
+  if (isGutter) {
+    audio.play(standing === 1 ? 'gutter-laugh-single' : 'gutter-laugh-group', { volume: 0.85 });
+  } else if (pinsKnocked === 0) {
+    audio.play(standing === 1 ? 'miss-laugh-single' : 'miss-laugh-group', { volume: 0.85 });
+  } else if (pinsKnocked === 1) {
+    audio.play('taunt-all-you-got', { volume: 0.9 });
+  }
+}
 let bowling = null;
 
 function markUserActivity() {
@@ -1186,17 +1308,6 @@ function renderPlayersModal() {
   btnAddPlayer.disabled = players.length >= 4;
 }
 
-function syncDanceButtonUI() {
-  const btn = document.getElementById('btn-dance-toggle');
-  if (elfManager.isDancing) {
-    btn.textContent = 'Stop Dance Party (P)';
-    btn.classList.add('dancing');
-  } else {
-    btn.textContent = 'Start Dance Party (P)';
-    btn.classList.remove('dancing');
-  }
-}
-
 function syncLaneThumbUI(val) {
   const pct = ((val + 1.1) / 2.2) * 100;
   if (laneBallThumb) laneBallThumb.style.left = `${pct}%`;
@@ -1219,9 +1330,6 @@ function transitionCameraTo(presetName, speed = 2.4) {
 
 function setCameraMode(mode) {
   activeCamMode = mode;
-  document.querySelectorAll('#camera-grid .mode-btn').forEach((b) => {
-    b.classList.toggle('active', b.dataset.cam === mode);
-  });
   if (mode === 'dynamic') {
     dynamicStage = 'alley';
     transitionCameraTo('alley', 2.4);
@@ -1239,6 +1347,7 @@ function triggerSweep(needsRackReset = false, onDoneExtra = null) {
 
   // Grab STANDING elves by the head & lift them out of the sweeper's path (unless resetting full rack)
   const standingToProtect = needsRackReset ? [] : elfManager.getStandingElves();
+  sweepLiftCount = standingToProtect.length;
   if (standingToProtect.length > 0) {
     elfManager.cancelWavesForLift(standingToProtect);
   }
@@ -1258,7 +1367,6 @@ function triggerSweep(needsRackReset = false, onDoneExtra = null) {
       elfManager.finishSweepCleanup();
       if (needsRackReset || elfManager.getStandingCount() === 0) {
         elfManager.resetRack();
-        syncDanceButtonUI();
       }
       if (activeCamMode === 'dynamic') {
         dynamicStage = 'alley';
@@ -1277,6 +1385,7 @@ function showGameOverModal() {
     showOnlineGameOverModal({ room: mpClient.room });
     return;
   }
+  audio.playSting('game-over-fanfare');
 
   const ranked = [...players].sort(
     (a, b) => b.scorecard.getTotalScore() - a.scorecard.getTotalScore()
@@ -1346,24 +1455,21 @@ function showGameOverModal() {
 }
 
 function beginGameFromSplash() {
-  inSplash = false;
-  document.body.classList.remove('splash-active');
-  worldProps.setSplashBackdropVisible(false);
+  setSplashActive(false);
   startNewGame();
   transitionCameraTo('alley', 1.9);
 }
 
 function startNewGame() {
   soloScoreSubmitted = false;
-  for (const p of players) p.scorecard.reset();
-  activePlayerIdx = 0;
+  resetLocalScores();
   syncActivePlayerBumpers();
   syncOnlineControlsLock();
   bloodManager.clearAll();
   worldProps.rebuildBuildings();
+  if (bowling) bowling.clearStrayBalls();
   elfManager.resetRack();
   if (bowling) bowling.resetBall();
-  syncDanceButtonUI();
   renderScorecard();
   if (activeCamMode === 'dynamic') {
     dynamicStage = 'alley';
@@ -1394,15 +1500,24 @@ async function init() {
       },
       onThrowStart: (speed, powerNorm, willSmashBuilding) => {
         markUserActivity();
+        audio.startBallRoll(powerNorm);
+        elfManager.resetPartImpulses();
+        // The session request at game start can fail (offline, cold start): retry before the first roll counts
+        if (
+          !isOnlineMode() &&
+          players.length === 1 &&
+          players[0].scorecard.rolls.length === 0 &&
+          !mpClient.hasSoloSession()
+        ) {
+          mpClient.startSoloSession();
+        }
         if (!isOnlineMode() && allPlayersFinished()) {
           soloScoreSubmitted = false;
-          for (const p of players) p.scorecard.reset();
-          activePlayerIdx = 0;
+          resetLocalScores();
           renderScorecard();
         }
         if (elfManager.isDancing) {
           elfManager.stopDanceParty();
-          syncDanceButtonUI();
         }
         if (activeCamMode === 'dynamic') {
           if (willSmashBuilding) {
@@ -1433,6 +1548,10 @@ async function init() {
         }
       },
       onBuildingSmashed: (side, center) => {
+        audio.play(side === 'left' ? 'outhouse-destroyed' : 'cottage-destroyed');
+        audio.play('elves-run-for-it', { delay: 0.25, volume: 0.9 });
+        // The elf caught inside the outhouse screams as it bolts for the trees
+        if (side === 'left' && isCrude()) audio.play('elf-scream-single', { volume: 0.85 });
         // Turn the camera from Alley View toward the exploding building so it stays dead-center even on mobile!
         if (activeCamMode === 'dynamic') {
           dynamicStage = 'alley';
@@ -1446,8 +1565,9 @@ async function init() {
           };
         }
       },
-      onPinHit: () => {},
+      onPinHit: () => audio.ballHitElves(bowling.lastLaunchPower),
       onThrowSettled: ({ pinsKnocked, isGutter, smashedBuilding, smashedBuildingSide, isRemoteThrow }) => {
+        playRollReaction({ pinsKnocked, isGutter, smashedBuilding });
         if (isOnlineMode()) {
           if (!isRemoteThrow && mpClient.isMyTurn() && mpClient.room) {
             mpClient.sendRollOutcome({
@@ -1464,10 +1584,13 @@ async function init() {
           return;
         }
 
-        const sc = getActiveScorecard();
-        const result = sc.recordRoll(pinsKnocked, isGutter);
+        // Capture the bowler before the turn advances so the gutter streak lands on the right player
+        const actingPlayer = getActivePlayer();
+        const result = actingPlayer.scorecard.recordRoll(pinsKnocked, isGutter);
+        actingPlayer.consecutiveGutters = isGutter ? (actingPlayer.consecutiveGutters || 0) + 1 : 0;
         const switchedTurn = advanceTurnIfFrameComplete();
         if (switchedTurn) syncActivePlayerBumpers();
+        celebrateRoll(result);
         renderScorecard();
 
         if (smashedBuilding) {
@@ -1478,7 +1601,6 @@ async function init() {
           );
           setTimeout(() => {
             elfManager.resetRack();
-            syncDanceButtonUI();
             if (activeCamMode === 'dynamic') {
               dynamicStage = 'alley';
               transitionCameraTo('alley', 2.0);
@@ -1495,13 +1617,16 @@ async function init() {
         }
 
         if (isGutter) {
-          // Gutterball -> Elves dance in humanized sync!
-          elfManager.startGutterballDance();
-          syncDanceButtonUI();
+          // First gutterball: elves dance in humanized sync. Two or more in a row: they let one rip.
+          if (actingPlayer.consecutiveGutters >= 2) {
+            elfManager.triggerFartTaunt();
+            showStatus(isCrude() ? 'DOUBLE GUTTER!! The elves let one rip!' : 'DOUBLE GUTTER!! The elves dance it off!');
+          } else {
+            elfManager.startGutterballDance();
+          }
           setTimeout(() => {
             if (result.needsRackReset) {
               elfManager.resetRack();
-              syncDanceButtonUI();
             }
             if (activeCamMode === 'dynamic') {
               dynamicStage = 'alley';
@@ -1534,7 +1659,6 @@ async function init() {
         } else {
           if (result.needsRackReset) {
             elfManager.resetRack();
-            syncDanceButtonUI();
           }
           if (activeCamMode === 'dynamic') {
             dynamicStage = 'alley';
@@ -1549,6 +1673,8 @@ async function init() {
     });
 
     loadingOverlay.classList.add('hidden');
+    // Dev-only handle for driving the game from the browser console
+    if (import.meta.env.DEV) window.__npb = { bowling, audio, elfManager, worldProps, celebration, camera, controls };
     showStatus('10-Pin North Pole Bowling ready! Press SPACE to aim & throw!');
     handleInitialOnlineRouting();
   } catch (err) {
@@ -1612,8 +1738,19 @@ function wireMultiplayerEvents() {
     }
   });
 
-  mpClient.on('rejoin_failed', () => {
+  mpClient.on('rejoin_failed', ({ code }) => {
+    if (code === 'ROOM_NOT_FOUND') {
+      // Rooms live in server memory, so a restart or a long idle period ends them
+      const wasInAlley = !inSplash;
+      setUrlRoomCode(null);
+      if (wasInAlley) exitOnlineToSplash();
+      else gameMode = 'local';
+      applyCrudeness();
+      showToast('The game server restarted or the room expired—create a new room to play again.');
+      return;
+    }
     gameMode = 'local';
+    applyCrudeness();
     const urlRoom = (new URLSearchParams(window.location.search).get('room') || '').trim().toUpperCase();
     if (urlRoom) {
       openOnlineEntry('join', urlRoom);
@@ -1653,7 +1790,6 @@ function wireMultiplayerEvents() {
     }
     if (elfManager.isDancing) {
       elfManager.stopDanceParty();
-      syncDanceButtonUI();
     }
     if (Number.isFinite(msg.laneX)) {
       lanePosSlider.value = msg.laneX;
@@ -1693,7 +1829,6 @@ function wireMultiplayerEvents() {
   mpClient.on('turn_forfeited', ({ room }) => {
     if (!room) return;
     elfManager.resetRack();
-    syncDanceButtonUI();
     syncPlayersFromOnlineRoom(room);
     if (room.status === 'playing') {
       prepareNextOnlineTurn();
@@ -1747,15 +1882,33 @@ function wireMultiplayerEvents() {
   });
 }
 
-// Wire Side Panel, Settings Cog & Wooden Console Controls
+// Wire Settings Cog & Wooden Console Controls
+/** Chimes when a new bowler is up: every change in pass-and-play, only your own turn online. */
+let lastTurnKey = null;
+let lastBallPhase = null;
+function updateTurnAndAimSounds() {
+  const phase = bowling.phase;
+  if (lastBallPhase === 'aim' && phase === 'power') audio.play('ui-aim-lock', { volume: 0.6 });
+  lastBallPhase = phase;
+
+  if (phase !== 'aim') return;
+  let turnKey = null;
+  if (isOnlineMode()) turnKey = mpClient.isMyTurn() ? 'mine' : 'theirs';
+  else if (players.length > 1) turnKey = `local-${activePlayerIdx}`;
+  if (turnKey === lastTurnKey) return;
+  lastTurnKey = turnKey;
+  if (turnKey && turnKey !== 'theirs') audio.play('ui-turn-chime', { volume: 0.55 });
+}
+
 function wireUI() {
-  // Restore persisted Blood Spatter setting
-  const savedBlood = localStorage.getItem('npb_blood_enabled');
-  if (savedBlood !== null) {
-    const enabled = savedBlood === 'true';
-    bloodManager.setEnabled(enabled);
-    settingBloodToggle.checked = enabled;
-  }
+  // One click sound for every button and switch. The throw button and Start Game have their own sounds.
+  document.addEventListener('click', (e) => {
+    const control = e.target.closest('button, input[type="checkbox"], [role="button"]');
+    if (!control || control === btnLaunch || control === btnSplashStart) return;
+    audio.play('ui-click', { volume: 0.5 });
+  });
+
+  applyCrudeness();
 
   // Settings Cog Popover
   btnSettingsCog.addEventListener('click', (e) => {
@@ -1772,12 +1925,18 @@ function wireUI() {
     }
   });
 
-  settingBloodToggle.addEventListener('change', (e) => {
+  settingCrudeToggle.addEventListener('change', (e) => {
     markUserActivity();
-    const enabled = e.target.checked;
-    bloodManager.setEnabled(enabled);
-    localStorage.setItem('npb_blood_enabled', String(enabled));
-    showStatus(enabled ? 'Cartoon Blood Spatter: ON' : 'Cartoon Blood Spatter: OFF');
+    setCrudePref(e.target.checked);
+    showStatus(crudePref ? 'Crudeness: ON' : 'Crudeness: OFF — squeaky clean bowling');
+  });
+  playersCrudeToggle.addEventListener('change', (e) => setCrudePref(e.target.checked));
+  onlineCrudeToggle.addEventListener('change', (e) => setCrudePref(e.target.checked));
+
+  settingSoundToggle.checked = audio.enabled;
+  settingSoundToggle.addEventListener('change', (e) => {
+    markUserActivity();
+    audio.setEnabled(e.target.checked);
   });
 
   settingDyncamToggle.addEventListener('change', (e) => {
@@ -1802,11 +1961,6 @@ function wireUI() {
   btnCreditsOk.addEventListener('click', closeCreditsModal);
   creditsModal.addEventListener('click', (e) => {
     if (e.target === creditsModal) closeCreditsModal();
-  });
-
-  // Close Dev Lab button (re-open anytime with ` backtick key)
-  document.getElementById('btn-close-panel').addEventListener('click', () => {
-    document.body.classList.add('panel-collapsed');
   });
 
   lanePosSlider.addEventListener('input', (e) => {
@@ -1842,11 +1996,7 @@ function wireUI() {
 
   btnAddPlayer.addEventListener('click', () => {
     if (players.length >= 4) return;
-    players.push({
-      name: `Player ${players.length + 1}`,
-      bumpers: false,
-      scorecard: new BowlingScorecard()
-    });
+    players.push(createLocalPlayer(`Player ${players.length + 1}`));
     renderPlayersModal();
     renderScorecard();
   });
@@ -1854,6 +2004,7 @@ function wireUI() {
   // Splash Screen -> Mode Selector (Solo / Online Private Room / Join Room)
   btnSplashStart.addEventListener('click', () => {
     markUserActivity();
+    audio.playSting('start-game-jingle', 0.6);
     modeSelectModal.classList.remove('hidden');
   });
 
@@ -1877,11 +2028,7 @@ function wireUI() {
     gameMode = 'local';
     players.length = 0;
     const savedName = (localStorage.getItem('npb_player_name') || '').trim();
-    players.push({
-      name: savedName || 'Player 1',
-      bumpers: false,
-      scorecard: new BowlingScorecard()
-    });
+    players.push(createLocalPlayer(savedName || 'Player 1'));
     activePlayerIdx = 0;
     modeSelectModal.classList.add('hidden');
     renderPlayersModal();
@@ -1946,7 +2093,7 @@ function wireUI() {
 
     if (onlineEntryAction === 'create') {
       btnOnlineSubmit.disabled = true;
-      mpClient.createRoom(name, bumpers);
+      mpClient.createRoom(name, bumpers, crudePref);
     } else {
       const code = onlineCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
       if (code.length < 4) {
@@ -2026,8 +2173,6 @@ function wireUI() {
     players[0].name = rawName;
     renderScorecard();
 
-    const sc = players[0].scorecard;
-    const stats = sc.getStats();
     btnSoloLbSave.disabled = true;
     btnSoloLbSave.textContent = 'Saving...';
     soloLbStatus.textContent = '';
@@ -2036,9 +2181,7 @@ function wireUI() {
     try {
       const res = await mpClient.submitSoloScore({
         playerName: rawName,
-        score: sc.getTotalScore(),
-        strikes: stats.strikes,
-        spares: stats.spares
+        rolls: players[0].scorecard.rolls
       });
       soloScoreSubmitted = true;
       btnSoloLbSave.textContent = 'Saved!';
@@ -2067,11 +2210,7 @@ function wireUI() {
       const count = parseInt(btn.dataset.count, 10) || 1;
       players.length = 0;
       for (let i = 0; i < count; i++) {
-        players.push({
-          name: `Player ${i + 1}`,
-          bumpers: false,
-          scorecard: new BowlingScorecard()
-        });
+        players.push(createLocalPlayer(`Player ${i + 1}`));
       }
       activePlayerIdx = 0;
       playerCountModal.classList.add('hidden');
@@ -2103,13 +2242,6 @@ function wireUI() {
     void openLeaderboardModal();
   });
 
-  const testGameoverBtn = document.getElementById('btn-test-gameover');
-  if (testGameoverBtn) {
-    testGameoverBtn.addEventListener('click', () => {
-      showGameOverModal();
-    });
-  }
-
   const closePlayersModal = () => {
     playersModal.classList.add('hidden');
     if (inSplash) {
@@ -2123,11 +2255,6 @@ function wireUI() {
   btnClosePlayers.addEventListener('click', closePlayersModal);
   playersModal.addEventListener('click', (e) => {
     if (e.target === playersModal) closePlayersModal();
-  });
-
-  btnSweep.addEventListener('click', () => {
-    markUserActivity();
-    triggerSweep(false);
   });
 
   // Reset orb opens themed confirmation modal (or leaves online match if in online mode)
@@ -2153,251 +2280,8 @@ function wireUI() {
     startNewGame();
   });
 
-  document.getElementById('btn-mop-lane').addEventListener('click', () => {
-    markUserActivity();
-    bloodManager.clearAll();
-    showStatus('Lane mopped spotless!');
-  });
-
-  document.getElementById('btn-reset-rack').addEventListener('click', () => {
-    markUserActivity();
-    elfManager.resetRack();
-    if (bowling) bowling.resetBall();
-    syncDanceButtonUI();
-    showStatus('Pin rack reset!');
-  });
-
-  // Hit Mode Grid
-  document.querySelectorAll('#hit-mode-grid .mode-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      markUserActivity();
-      const mode = btn.dataset.hitMode;
-      elfManager.config.hitMode = mode;
-      document.querySelectorAll('#hit-mode-grid .mode-btn').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
-      if (modeSubtitle) modeSubtitle.textContent = `${HIT_MODE_LABELS[mode]} · 90%+ Explodes!`;
-      showStatus(`Hit mode: ${HIT_MODE_LABELS[mode]}`);
-    });
-  });
-
-  // Blown Back Trim Start Slider
-  const trimSlider = document.getElementById('trim-start-slider');
-  const trimVal = document.getElementById('trim-start-val');
-  trimSlider.addEventListener('input', (e) => {
-    markUserActivity();
-    const v = parseFloat(e.target.value);
-    trimVal.textContent = `${v.toFixed(2)}s`;
-    elfManager.rebuildTrimmedBlownBack(v);
-  });
-
-  // Bonus Part-Pop Chance Slider
-  const shatterSlider = document.getElementById('shatter-chance-slider');
-  const shatterVal = document.getElementById('shatter-chance-val');
-  shatterSlider.addEventListener('input', (e) => {
-    markUserActivity();
-    const pct = parseInt(e.target.value, 10);
-    shatterVal.textContent = `${pct}%`;
-    elfManager.config.shatterChance = pct / 100;
-  });
-
-  document.getElementById('part-split-select').addEventListener('change', (e) => {
-    markUserActivity();
-    elfManager.config.partSplitStyle = e.target.value;
-  });
-
-  document.getElementById('auto-sweep-toggle').addEventListener('change', (e) => {
-    markUserActivity();
-    autoSweep = e.target.checked;
-  });
-
-  // Dance Party Controls
-  document.getElementById('btn-dance-toggle').addEventListener('click', () => {
-    markUserActivity();
-    if (elfManager.isDancing) elfManager.stopDanceParty();
-    else elfManager.startDanceParty();
-    syncDanceButtonUI();
-  });
-
-  document.getElementById('dance-mode-select').addEventListener('change', (e) => {
-    markUserActivity();
-    elfManager.config.danceMode = e.target.value;
-    if (elfManager.isDancing) elfManager.startDanceParty();
-  });
-
-  const syncJitterSlider = document.getElementById('sync-jitter-slider');
-  const syncJitterVal = document.getElementById('sync-jitter-val');
-  syncJitterSlider.addEventListener('input', (e) => {
-    markUserActivity();
-    const ms = parseInt(e.target.value, 10);
-    syncJitterVal.textContent = `${ms}ms`;
-    elfManager.config.humanSyncJitter = ms / 1000;
-  });
-
-  document.getElementById('specific-dance-select').addEventListener('change', (e) => {
-    markUserActivity();
-    elfManager.config.specificDance = e.target.value;
-    if (elfManager.isDancing) elfManager.startDanceParty();
-  });
-
-  const idleDanceSlider = document.getElementById('idle-dance-slider');
-  const idleDanceVal = document.getElementById('idle-dance-val');
-  idleDanceSlider.addEventListener('input', (e) => {
-    markUserActivity();
-    idleDanceTimeout = parseInt(e.target.value, 10);
-    idleDanceVal.textContent = `${idleDanceTimeout}s`;
-  });
-
-  document.getElementById('auto-dance-toggle').addEventListener('change', (e) => {
-    markUserActivity();
-    autoDanceEnabled = e.target.checked;
-  });
-
-  // Idle, Wave & Fart Taunt
-  document.getElementById('idle-assign-select').addEventListener('change', (e) => {
-    markUserActivity();
-    elfManager.applyIdleAssignment(e.target.value);
-    showStatus(`Idle animations: ${e.target.value}`);
-  });
-
-  const waveSlider = document.getElementById('wave-interval-slider');
-  const waveVal = document.getElementById('wave-interval-val');
-  waveSlider.addEventListener('input', (e) => {
-    markUserActivity();
-    const sec = parseInt(e.target.value, 10);
-    waveVal.textContent = `${sec}s`;
-    elfManager.config.waveInterval = sec;
-  });
-
-  document.getElementById('btn-wave-now').addEventListener('click', () => {
-    markUserActivity();
-    if (elfManager.isDancing) {
-      elfManager.stopDanceParty();
-      syncDanceButtonUI();
-    }
-    elfManager.triggerRandomWave();
-  });
-
-  document.getElementById('btn-fart-taunt').addEventListener('click', () => {
-    markUserActivity();
-    elfManager.triggerFartTaunt();
-    syncDanceButtonUI();
-  });
-
-  // Formation, Camera & Physics
-  document.getElementById('formation-select').addEventListener('change', (e) => {
-    markUserActivity();
-    elfManager.resetRack(e.target.value);
-    if (bowling) bowling.resetBall();
-    syncDanceButtonUI();
-    showStatus(`Formation switched to ${e.target.value}`);
-  });
-
-  document.querySelectorAll('#camera-grid .mode-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      markUserActivity();
-      setCameraMode(btn.dataset.cam);
-    });
-  });
-
-  const animSpeedSlider = document.getElementById('anim-speed-slider');
-  const animSpeedVal = document.getElementById('anim-speed-val');
-  animSpeedSlider.addEventListener('input', (e) => {
-    markUserActivity();
-    const v = parseFloat(e.target.value);
-    animSpeedVal.textContent = `${v.toFixed(2)}x`;
-    elfManager.config.animSpeed = v;
-  });
-
-  const ballPowerSlider = document.getElementById('ball-power-slider');
-  const ballPowerVal = document.getElementById('ball-power-val');
-  ballPowerSlider.addEventListener('input', (e) => {
-    markUserActivity();
-    const v = parseInt(e.target.value, 10);
-    ballPowerVal.textContent = `${v} m/s`;
-    if (bowling) bowling.maxBallSpeed = v;
-  });
-
-  // Quick Sandbox Test Triggers
-  document.getElementById('btn-test-hit-one').addEventListener('click', () => {
-    markUserActivity();
-    const standing = elfManager.elves.filter(
-      (e) => e.state === 'standing' || e.state === 'waving' || e.state === 'dancing'
-    );
-    if (standing.length === 0) {
-      showStatus('All elves are down — click Reset Rack!');
-      return;
-    }
-    const target = standing[Math.floor(Math.random() * standing.length)];
-    elfManager.hitElf(target, new THREE.Vector3((Math.random() - 0.5) * 3, 0, -14));
-  });
-
-  document.getElementById('btn-test-hit-all').addEventListener('click', () => {
-    markUserActivity();
-    for (const elf of elfManager.elves) {
-      if (elf.state === 'standing' || elf.state === 'waving' || elf.state === 'dancing') {
-        const spreadX = elf.root.position.x * 3.5 + (Math.random() - 0.5) * 2.5;
-        elfManager.hitElf(elf, new THREE.Vector3(spreadX, 0, -15));
-      }
-    }
-    showStatus('STRIKE TEST!');
-  });
-
-  document.getElementById('btn-test-shatter-one').addEventListener('click', () => {
-    markUserActivity();
-    const standing = elfManager.elves.filter(
-      (e) => e.state === 'standing' || e.state === 'waving' || e.state === 'dancing'
-    );
-    if (standing.length === 0) {
-      showStatus('No standing elves left — reset the rack!');
-      return;
-    }
-    const target = standing[Math.floor(Math.random() * standing.length)];
-    elfManager.hitElf(target, new THREE.Vector3((Math.random() - 0.5) * 3, 0, -15), 'shatter-parts', 1.0);
-    showStatus(`SPLAT!! Elf #${target.index + 1} exploded into chunks!`);
-  });
-
-  document.getElementById('btn-test-gutter').addEventListener('click', () => {
-    markUserActivity();
-    elfManager.startGutterballDance();
-    syncDanceButtonUI();
-  });
-
-  document.getElementById('btn-smash-left').addEventListener('click', () => {
-    markUserActivity();
-    const b = worldProps.getBuildingTarget('left');
-    if (b && !b.smashed) {
-      worldProps.smashBuilding('left', b.center.clone().add(new THREE.Vector3(0.8, 0, 0.8)), new THREE.Vector3(-12, 2, -10));
-    } else {
-      showStatus('Outhouse already smashed! Click Rebuild.');
-    }
-  });
-
-  document.getElementById('btn-smash-right').addEventListener('click', () => {
-    markUserActivity();
-    const b = worldProps.getBuildingTarget('right');
-    if (b && !b.smashed) {
-      worldProps.smashBuilding('right', b.center.clone().add(new THREE.Vector3(-0.8, 0, 0.8)), new THREE.Vector3(12, 2, -10));
-    } else {
-      showStatus('Cottage already smashed! Click Rebuild.');
-    }
-  });
-
-  document.getElementById('btn-rebuild-buildings').addEventListener('click', () => {
-    markUserActivity();
-    worldProps.rebuildBuildings();
-    showStatus('Outhouse & Cottage rebuilt!');
-  });
-
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
-    // Backtick (`) always toggles the hidden Dev Lab Panel!
-    if (e.code === 'Backquote' || e.key === '`') {
-      e.preventDefault();
-      document.body.classList.toggle('panel-collapsed');
-      return;
-    }
-
     if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
       return;
     }
@@ -2424,16 +2308,13 @@ function wireUI() {
     } else if (e.code === 'KeyP') {
       if (elfManager.isDancing) elfManager.stopDanceParty();
       else elfManager.startDanceParty();
-      syncDanceButtonUI();
     } else if (e.code === 'KeyF') {
       elfManager.triggerFartTaunt();
-      syncDanceButtonUI();
     } else if (e.code === 'KeyR') {
       if (!isOnlineMode()) startNewGame();
     } else if (e.code === 'KeyW') {
       if (elfManager.isDancing) {
         elfManager.stopDanceParty();
-        syncDanceButtonUI();
       }
       elfManager.triggerRandomWave();
     }
@@ -2486,35 +2367,51 @@ function updateMetersHUD() {
   }
 }
 
-// Render live overhead Picture-in-Picture mini-map inside #minimap-frame
-function renderOverheadMinimap() {
+// The mini-map's on-screen box is measured only when it can change (resize, show/hide),
+// never per frame, so rendering does not force a layout pass.
+let minimapRect = null;
+function updateMinimapRect() {
   const rect = minimapFrame.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return;
-
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  const left = Math.floor(rect.left);
-  const bottom = Math.floor(height - rect.bottom);
+  if (rect.width <= 0 || rect.height <= 0) {
+    minimapRect = null;
+    return;
+  }
   const w = Math.floor(rect.width);
   const h = Math.floor(rect.height);
-
+  minimapRect = {
+    left: Math.floor(rect.left),
+    bottom: Math.floor(window.innerHeight - rect.bottom),
+    w,
+    h
+  };
   minimapCam.left = -2.1;
   minimapCam.right = 2.1;
   minimapCam.top = 2.4 * (h / w);
   minimapCam.bottom = -2.4 * (h / w);
   minimapCam.updateProjectionMatrix();
+}
+if ('ResizeObserver' in window) {
+  new ResizeObserver(updateMinimapRect).observe(minimapFrame);
+}
+
+// Render live overhead Picture-in-Picture mini-map inside #minimap-frame
+function renderOverheadMinimap() {
+  if (!minimapRect) return;
+  const { left, bottom, w, h } = minimapRect;
 
   renderer.setScissorTest(true);
   renderer.setViewport(left, bottom, w, h);
   renderer.setScissor(left, bottom, w, h);
   renderer.clearDepth();
+  // The main pass already rendered this frame's shadow maps: reuse them
+  renderer.shadowMap.autoUpdate = false;
   renderer.render(scene, minimapCam);
+  renderer.shadowMap.autoUpdate = true;
   renderer.setScissorTest(false);
 }
 
 // Main Loop
 const clock = new THREE.Clock();
-const idleProgressFill = document.getElementById('idle-progress-fill');
 
 function animate() {
   requestAnimationFrame(animate);
@@ -2525,6 +2422,7 @@ function animate() {
   elfManager.update(dt);
   bloodManager.update(dt);
   fartManager.update(dt);
+  celebration.update(dt);
   worldProps.update(dt);
   if (bowling && !inSplash) {
     bowling.update(dt);
@@ -2536,6 +2434,9 @@ function animate() {
       bowling.ball.position.z < 3.2 &&
       bowling.ball.position.z > PIN_DECK_Z - 1.5;
     elfManager.setIncomingBallPanic(ballCharging);
+    // The rolling rumble ends when the ball drops in the gutter, leaves the lane or stops
+    if (bowling.phase !== 'rolling' || bowling.inGutter || bowling.jumpedGutter) audio.stopBallRoll();
+    updateTurnAndAimSounds();
 
     // Throttled live aim sync (~18 Hz) when active player is aiming/powering in online mode
     if (
@@ -2583,21 +2484,15 @@ function animate() {
 
   // Idle auto-dance countdown
   if (
-    autoDanceEnabled &&
     bowling &&
     (bowling.phase === 'aim' || bowling.phase === 'power') &&
     !elfManager.isDancing &&
     elfManager.getStandingCount() > 0
   ) {
     idleSeconds += dt;
-    const pct = Math.min(100, (idleSeconds / idleDanceTimeout) * 100);
-    idleProgressFill.style.width = `${pct}%`;
     if (idleSeconds >= idleDanceTimeout) {
       elfManager.startDanceParty();
-      syncDanceButtonUI();
     }
-  } else {
-    idleProgressFill.style.width = elfManager.isDancing ? '100%' : '0%';
   }
 
   // Smooth camera transitions & Auto Dynamic follow stage
@@ -2634,10 +2529,26 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  updateMinimapRect();
   if (!inSplash && (activeCamMode === 'pins' || (activeCamMode === 'dynamic' && dynamicStage === 'pins'))) {
     transitionCameraTo('pins', 3.0);
   }
 });
+
+// Development-only handle for poking at the game from the browser console; stripped from production builds
+if (import.meta.env.DEV) {
+  window.__npb = {
+    elfManager,
+    worldProps,
+    scene,
+    renderer,
+    players,
+    mpClient,
+    get bowling() {
+      return bowling;
+    }
+  };
+}
 
 wireMultiplayerEvents();
 wireUI();

@@ -371,3 +371,187 @@ export class FartCloudManager {
     }
   }
 }
+
+const CELEBRATION_FONT = '700 220px "Mountains of Christmas", Georgia, serif';
+const CONFETTI_COLORS = ['#e63946', '#c1121f', '#ff6b6b', '#2a9d4b', '#1b7a3a', '#74d680'];
+
+/** One letter drawn in the title font: festive fill, white outline, transparent background. */
+function createLetterTexture(char, fill) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  ctx.font = CELEBRATION_FONT;
+  const pad = 30;
+  canvas.width = Math.ceil(ctx.measureText(char).width) + pad * 2;
+  canvas.height = 300;
+  ctx.font = CELEBRATION_FONT;
+  ctx.textBaseline = 'alphabetic';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 22;
+  ctx.strokeStyle = '#ffffff';
+  ctx.strokeText(char, pad, 225);
+  const grad = ctx.createLinearGradient(0, 40, 0, 240);
+  grad.addColorStop(0, fill[0]);
+  grad.addColorStop(1, fill[1]);
+  ctx.fillStyle = grad;
+  ctx.fillText(char, pad, 225);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return { tex, aspect: canvas.width / canvas.height };
+}
+
+/**
+ * "Strike!" / "Spare!" in chunky floating 3D letters with a burst of red and green confetti.
+ * Everything rides in front of the camera, so it reads the same in every camera view.
+ */
+export class CelebrationManager {
+  constructor(scene, camera) {
+    this.scene = scene;
+    this.camera = camera;
+    this.active = null;
+    this.confettiGeo = new THREE.PlaneGeometry(0.07, 0.11);
+    this.confettiMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, fog: false, depthTest: false });
+  }
+
+  show(text) {
+    this.clear();
+    // Wait for the title font so the letters are never drawn in the fallback face
+    const fontReady = document.fonts?.load ? document.fonts.load(CELEBRATION_FONT, text) : Promise.resolve();
+    const token = {};
+    this.pending = token;
+    fontReady.catch(() => {}).then(() => {
+      if (this.pending === token) this.build(text);
+    });
+  }
+
+  build(text) {
+    this.clear();
+    const holder = new THREE.Group();
+    const letters = [];
+    const fills = [['#ff5a67', '#b80f24'], ['#57d977', '#147a36']];
+    const letterHeight = 1;
+    const depthLayers = 7;
+    let cursor = 0;
+
+    [...text].forEach((char, i) => {
+      const { tex, aspect } = createLetterTexture(char, fills[i % 2]);
+      const width = letterHeight * aspect;
+      const group = new THREE.Group();
+      const geo = new THREE.PlaneGeometry(width, letterHeight);
+      // Stacked copies behind the face give each letter a solid, extruded side
+      for (let layer = depthLayers - 1; layer >= 0; layer--) {
+        const mat = new THREE.MeshBasicMaterial({
+          map: tex,
+          transparent: true,
+          alphaTest: 0.35,
+          depthTest: false,
+          fog: false,
+          color: layer === 0 ? '#ffffff' : i % 2 === 0 ? '#6e0b18' : '#0d4a22'
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.z = -layer * 0.028;
+        mesh.renderOrder = 1000 - layer;
+        group.add(mesh);
+      }
+      // Letters overlap a little: the texture carries padding for the outline
+      const advance = width * 0.74;
+      group.position.x = cursor + advance / 2;
+      cursor += advance;
+      group.scale.setScalar(0.001);
+      holder.add(group);
+      letters.push({ group, tex, geo, baseX: group.position.x, delay: i * 0.07, phase: i * 0.9 });
+    });
+    for (const letter of letters) {
+      letter.baseX -= cursor / 2;
+      letter.group.position.x = letter.baseX;
+    }
+
+    // Confetti: one instanced mesh, each piece with its own color, drift and tumble
+    const count = text.toLowerCase().startsWith('strike') ? 240 : 130;
+    const confetti = new THREE.InstancedMesh(this.confettiGeo, this.confettiMat, count);
+    confetti.renderOrder = 990;
+    confetti.frustumCulled = false;
+    const pieces = [];
+    const color = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      confetti.setColorAt(i, color.set(CONFETTI_COLORS[i % CONFETTI_COLORS.length]));
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1.5 + Math.random() * 4.5;
+      pieces.push({
+        pos: new THREE.Vector3((Math.random() - 0.5) * cursor * 0.8, (Math.random() - 0.5) * 0.4, 0.2),
+        vel: new THREE.Vector3(Math.cos(angle) * speed, Math.sin(angle) * speed * 0.8 + 2.6, (Math.random() - 0.5) * 1.5),
+        rot: new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6),
+        spin: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14),
+        sway: Math.random() * Math.PI * 2
+      });
+    }
+    holder.add(confetti);
+
+    this.scene.add(holder);
+    this.active = { holder, letters, confetti, pieces, width: cursor, age: 0, duration: 3.4 };
+    this.update(0);
+  }
+
+  update(dt) {
+    const a = this.active;
+    if (!a) return;
+    a.age += dt;
+    if (a.age >= a.duration) {
+      this.clear();
+      return;
+    }
+
+    // Ride in front of the camera, sized to fill about 70% of the view's width
+    const distance = 6;
+    const cam = this.camera;
+    const viewHeight = 2 * distance * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
+    const fit = Math.min((viewHeight * cam.aspect * 0.7) / a.width, viewHeight * 0.26);
+    a.holder.quaternion.copy(cam.quaternion);
+    a.holder.position.copy(cam.position).add(new THREE.Vector3(0, viewHeight * 0.16, -distance).applyQuaternion(cam.quaternion));
+    a.holder.scale.setScalar(fit);
+
+    const leaving = Math.max(0, (a.age - (a.duration - 0.5)) / 0.5);
+    for (const letter of a.letters) {
+      const t = Math.max(0, a.age - letter.delay);
+      // Pop in past full size, settle, then bob; shrink away at the end
+      const pop = t < 0.28 ? (t / 0.28) * 1.25 : 1 + 0.25 * Math.exp(-(t - 0.28) * 9) * Math.cos((t - 0.28) * 18);
+      letter.group.scale.setScalar(Math.max(0.001, pop * (1 - leaving)));
+      letter.group.position.y = Math.sin(a.age * 3.2 + letter.phase) * 0.08 + leaving * 0.6;
+      letter.group.rotation.z = Math.sin(a.age * 2.4 + letter.phase) * 0.07;
+      letter.group.rotation.y = Math.sin(a.age * 1.7 + letter.phase * 0.6) * 0.38;
+    }
+
+    const dummy = new THREE.Object3D();
+    const shrink = 1 - leaving;
+    a.pieces.forEach((piece, i) => {
+      piece.vel.y -= 5.2 * dt;
+      // Air drag and a side-to-side flutter make the pieces drift down like paper
+      piece.vel.multiplyScalar(Math.pow(0.35, dt));
+      piece.sway += dt * 5;
+      piece.pos.addScaledVector(piece.vel, dt);
+      piece.pos.x += Math.sin(piece.sway) * 0.5 * dt;
+      piece.rot.x += piece.spin.x * dt;
+      piece.rot.y += piece.spin.y * dt;
+      piece.rot.z += piece.spin.z * dt;
+      dummy.position.copy(piece.pos);
+      dummy.rotation.copy(piece.rot);
+      dummy.scale.setScalar(Math.max(0.001, shrink));
+      dummy.updateMatrix();
+      a.confetti.setMatrixAt(i, dummy.matrix);
+    });
+    a.confetti.instanceMatrix.needsUpdate = true;
+  }
+
+  clear() {
+    this.pending = null;
+    const a = this.active;
+    if (!a) return;
+    this.scene.remove(a.holder);
+    for (const letter of a.letters) {
+      letter.group.children.forEach((mesh) => mesh.material.dispose());
+      letter.geo.dispose();
+      letter.tex.dispose();
+    }
+    a.confetti.dispose();
+    this.active = null;
+  }
+}

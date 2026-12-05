@@ -2,6 +2,15 @@ import crypto from 'node:crypto';
 import { getStore } from '@netlify/blobs';
 import { getWebSockets, onShutdown, upgradeWebSocket } from '@netlify/server';
 import { BowlingScorecard } from '../../src/bowlingScorecard.js';
+import { createRateLimiter } from '../../server-lib/rateLimit.mjs';
+import {
+  advanceTurnIfFrameComplete,
+  allPlayersFinished,
+  applyRollOutcome,
+  createFreshPinsMask
+} from '../../server-lib/roomLogic.mjs';
+import { createSoloTokenIssuer, timingSafeEqualStrings } from '../../server-lib/soloToken.mjs';
+import { sanitizeName, scoreCompletedGame } from '../../server-lib/validation.mjs';
 
 export const config = {
   path: ['/ws', '/api/*']
@@ -17,39 +26,67 @@ const STALE_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
 const LEADERBOARD_STORE_NAME = 'north-pole-leaderboard';
 const LEADERBOARD_KEY = 'top-scores';
 const LEADERBOARD_LIMIT = 20;
+const LEADERBOARD_CACHE_TTL_MS = 10_000;
+const BLOBS_RETRY_COOLDOWN_MS = 30_000;
+const LEADERBOARD_WRITE_ATTEMPTS = 3;
+const MAX_UNSAVED_ENTRIES = 100;
+const HMAC_SECRET_KEY = 'solo-token-secret';
+
+// Every client throws at the same top speed; the server never trusts a client-supplied one
+const MAX_BALL_SPEED = 18;
+const MIN_BALL_SPEED = 4;
+
+// Abuse limits. Rooms live in memory on a small instance, so their number is capped.
+const MAX_ACTIVE_ROOMS = 250;
+const MAX_WS_MESSAGE_BYTES = 4096;
+const MAX_HTTP_BODY_BYTES = 4096;
+const MIN_SOLO_GAME_MS = 20_000;
+const roomCreateLimiter = createRateLimiter({ limit: 5, windowMs: 60_000 });
+const roomLookupLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
+const scoreSubmitLimiter = createRateLimiter({ limit: 5, windowMs: 10 * 60_000 });
+const soloStartLimiter = createRateLimiter({ limit: 30, windowMs: 10 * 60_000 });
 
 // Ephemeral per-instance active match rooms
 const rooms = new Map();
 // Map WebSocket -> { roomCode, playerId }
 const socketSessions = new Map();
+// Client IP of each socket, captured at upgrade time for per-IP limits
+const socketIps = new WeakMap();
 
 // Persistent leaderboard with graceful in-memory fallback when Blobs isn't configured locally
 let memoryLeaderboard = [];
 let blobsStore = null;
-let blobsDisabled = false;
+let blobsUnavailable = false; // no Blobs environment at all (local dev without Netlify)
+let blobsRetryAfter = 0; // a transient failure pauses Blobs use until this time
 let leaderboardWriteQueue = Promise.resolve();
+let leaderboardCache = null; // { entries, at }
+// Entries accepted while Blobs was failing, saved with the next successful write
+let unsavedEntries = [];
+
+function noteBlobsFailure(err, operation) {
+  blobsStore = null;
+  if (err && err.name === 'MissingBlobsEnvironmentError') {
+    if (!blobsUnavailable) {
+      console.warn('Netlify Blobs is not configured; the leaderboard is kept in memory only.');
+    }
+    blobsUnavailable = true;
+    return;
+  }
+  blobsRetryAfter = Date.now() + BLOBS_RETRY_COOLDOWN_MS;
+  console.error(`Leaderboard Blobs ${operation} failed; retrying in ${BLOBS_RETRY_COOLDOWN_MS / 1000}s:`, err);
+}
 
 function getLeaderboardStore() {
-  if (blobsDisabled) return null;
+  if (blobsUnavailable || Date.now() < blobsRetryAfter) return null;
   if (!blobsStore) {
     try {
       blobsStore = getStore({ name: LEADERBOARD_STORE_NAME, consistency: 'strong' });
-    } catch {
-      blobsDisabled = true;
+    } catch (err) {
+      noteBlobsFailure(err, 'setup');
       return null;
     }
   }
   return blobsStore;
-}
-
-function sanitizeName(raw, fallback = 'Bowler') {
-  if (typeof raw !== 'string') return fallback;
-  const cleaned = raw
-    .replace(/[\u0000-\u001F\u007F<>]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 16);
-  return cleaned.length > 0 ? cleaned : fallback;
 }
 
 function normalizeRoomCode(raw) {
@@ -69,10 +106,6 @@ function generateRoomCode() {
   return crypto.randomBytes(3).toString('hex').toUpperCase().slice(0, 5);
 }
 
-function createFreshPinsMask() {
-  return [true, true, true, true, true, true, true, true, true, true];
-}
-
 function sortLeaderboard(entries) {
   return [...entries]
     .sort((a, b) => {
@@ -84,20 +117,49 @@ function sortLeaderboard(entries) {
     .slice(0, LEADERBOARD_LIMIT);
 }
 
-async function readLeaderboard() {
-  const store = getLeaderboardStore();
-  if (store) {
-    try {
-      const data = await store.get(LEADERBOARD_KEY, { type: 'json' });
-      const entries = Array.isArray(data) ? sortLeaderboard(data) : [];
-      memoryLeaderboard = entries;
-      return { entries, storage: 'blobs' };
-    } catch {
-      blobsDisabled = true;
-      blobsStore = null;
-    }
-  }
+function memoryLeaderboardResult() {
   return { entries: sortLeaderboard(memoryLeaderboard), storage: 'memory' };
+}
+
+async function readLeaderboard() {
+  if (leaderboardCache && Date.now() - leaderboardCache.at < LEADERBOARD_CACHE_TTL_MS) {
+    return { entries: leaderboardCache.entries, storage: 'blobs' };
+  }
+
+  const store = getLeaderboardStore();
+  if (!store) return memoryLeaderboardResult();
+  try {
+    const data = await store.get(LEADERBOARD_KEY, { type: 'json' });
+    const entries = Array.isArray(data) ? sortLeaderboard(data) : [];
+    memoryLeaderboard = entries;
+    leaderboardCache = { entries, at: Date.now() };
+    return { entries, storage: 'blobs' };
+  } catch (err) {
+    noteBlobsFailure(err, 'read');
+    return memoryLeaderboardResult();
+  }
+}
+
+/**
+ * Merges candidates into the stored top scores. The write is conditional on the
+ * ETag that was read, so two server instances saving at once never overwrite
+ * each other; a lost race re-reads and tries again. Throws when Blobs fails.
+ */
+async function writeLeaderboardToBlobs(store, candidates) {
+  for (let attempt = 1; attempt <= LEADERBOARD_WRITE_ATTEMPTS; attempt++) {
+    const current = await store.getWithMetadata(LEADERBOARD_KEY, { type: 'json' });
+    const entries = current && Array.isArray(current.data) ? sortLeaderboard(current.data) : [];
+    const merged = sortLeaderboard([...entries, ...candidates]);
+
+    // None of the candidates made the top scores: nothing to save
+    const mergedIds = new Set(merged.map((e) => e.id));
+    if (!candidates.some((c) => mergedIds.has(c.id))) return entries;
+
+    const condition = current && current.etag ? { onlyIfMatch: current.etag } : { onlyIfNew: true };
+    const result = await store.setJSON(LEADERBOARD_KEY, merged, condition);
+    if (result.modified) return merged;
+  }
+  throw new Error(`Leaderboard changed during all ${LEADERBOARD_WRITE_ATTEMPTS} write attempts`);
 }
 
 function enqueueLeaderboardWrite(newEntries) {
@@ -113,26 +175,63 @@ function enqueueLeaderboardWrite(newEntries) {
     );
     if (valid.length === 0) return readLeaderboard();
 
-    const { entries } = await readLeaderboard();
-    const merged = sortLeaderboard([...entries, ...valid]);
-    memoryLeaderboard = merged;
-
+    const candidates = [...unsavedEntries, ...valid];
     const store = getLeaderboardStore();
     if (store) {
       try {
-        await store.setJSON(LEADERBOARD_KEY, merged);
-        return { entries: merged, storage: 'blobs' };
-      } catch {
-        blobsDisabled = true;
-        blobsStore = null;
+        const entries = await writeLeaderboardToBlobs(store, candidates);
+        unsavedEntries = [];
+        memoryLeaderboard = entries;
+        leaderboardCache = { entries, at: Date.now() };
+        return { entries, storage: 'blobs' };
+      } catch (err) {
+        noteBlobsFailure(err, 'write');
       }
     }
-    return { entries: merged, storage: 'memory' };
+
+    // Blobs is unavailable: keep the scores in memory and save them with the next good write
+    leaderboardCache = null;
+    if (!blobsUnavailable) unsavedEntries = candidates.slice(-MAX_UNSAVED_ENTRIES);
+    memoryLeaderboard = sortLeaderboard([...memoryLeaderboard, ...valid]);
+    return { entries: memoryLeaderboard, storage: 'memory' };
   };
 
   const next = leaderboardWriteQueue.then(task, task);
   leaderboardWriteQueue = next.catch(() => {});
   return next;
+}
+
+// Solo score tokens are signed with NPB_HMAC_SECRET when set. Otherwise a secret is
+// generated once and kept in Blobs, so tokens survive this instance scaling to zero
+// mid-game; with no Blobs either, the secret only lasts as long as this instance.
+let soloTokenIssuerPromise = null;
+
+async function loadSoloTokenSecret() {
+  if (process.env.NPB_HMAC_SECRET) return process.env.NPB_HMAC_SECRET;
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  const store = getLeaderboardStore();
+  if (!store) return generated;
+  try {
+    const existing = await store.get(HMAC_SECRET_KEY, { type: 'text' });
+    if (existing) return existing;
+    const result = await store.set(HMAC_SECRET_KEY, generated, { onlyIfNew: true });
+    if (result.modified) return generated;
+    // Another instance stored its secret first: use that one
+    return (await store.get(HMAC_SECRET_KEY, { type: 'text' })) || generated;
+  } catch (err) {
+    noteBlobsFailure(err, 'secret read');
+    return generated;
+  }
+}
+
+function getSoloTokenIssuer() {
+  if (!soloTokenIssuerPromise) {
+    soloTokenIssuerPromise = loadSoloTokenSecret().then((secret) =>
+      createSoloTokenIssuer({ secret, minDurationMs: MIN_SOLO_GAME_MS })
+    );
+  }
+  return soloTokenIssuerPromise;
 }
 
 function sendJSON(socket, payload) {
@@ -170,6 +269,7 @@ function serializeRoom(room) {
     currentRollId: room.currentRollId,
     standingPins: [...room.standingPins],
     smashedBuildings: { ...room.smashedBuildings },
+    crude: room.crude !== false,
     graceDeadline: room.graceDeadline,
     maxPlayers: MAX_PLAYERS,
     minPlayers: MIN_PLAYERS,
@@ -230,27 +330,6 @@ function promoteHostIfNeeded(room) {
     return true;
   }
   return false;
-}
-
-function advanceTurnIfFrameComplete(room) {
-  const active = room.players[room.activePlayerIndex];
-  if (!active) return false;
-
-  if (active.scorecard.rollInFrame === 0 || active.scorecard.gameOver) {
-    for (let step = 1; step <= room.players.length; step++) {
-      const nextIdx = (room.activePlayerIndex + step) % room.players.length;
-      if (!room.players[nextIdx].scorecard.gameOver) {
-        const switched = nextIdx !== room.activePlayerIndex;
-        room.activePlayerIndex = nextIdx;
-        return switched;
-      }
-    }
-  }
-  return false;
-}
-
-function allPlayersFinished(room) {
-  return room.players.length > 0 && room.players.every((p) => p.scorecard.gameOver);
 }
 
 function computeRankings(room) {
@@ -361,6 +440,7 @@ async function handleTurnForfeit(room, playerId, expectedRollId) {
 
   clearGraceTimer(room);
   forfeitCurrentFrameRolls(active);
+  active.consecutiveGutters = 0;
   room.standingPins = createFreshPinsMask();
   room.turnState = 'aiming';
   room.currentRollId++;
@@ -384,38 +464,6 @@ async function handleTurnForfeit(room, playerId, expectedRollId) {
   }
 }
 
-function reconcileStandingPinsMask(prevMask, clientMask, expectedStandingCount, needsRackReset) {
-  if (needsRackReset) return createFreshPinsMask();
-
-  let nextMask;
-  if (Array.isArray(clientMask) && clientMask.length === 10) {
-    // Pins that were already knocked down cannot stand back up mid-frame
-    nextMask = prevMask.map((wasStanding, idx) => Boolean(wasStanding && clientMask[idx]));
-  } else {
-    nextMask = [...prevMask];
-  }
-
-  // Ensure exact count matches scorecard.pinsStanding
-  let standingCount = nextMask.filter(Boolean).length;
-  if (standingCount > expectedStandingCount) {
-    for (let i = 0; i < nextMask.length && standingCount > expectedStandingCount; i++) {
-      if (nextMask[i]) {
-        nextMask[i] = false;
-        standingCount--;
-      }
-    }
-  } else if (standingCount < expectedStandingCount) {
-    for (let i = 0; i < nextMask.length && standingCount < expectedStandingCount; i++) {
-      if (!nextMask[i] && prevMask[i]) {
-        nextMask[i] = true;
-        standingCount++;
-      }
-    }
-  }
-
-  return nextMask;
-}
-
 function startMatchInRoom(room) {
   clearGraceTimer(room);
   // Drop disconnected ghost players before starting a fresh match
@@ -426,6 +474,7 @@ function startMatchInRoom(room) {
   for (const p of room.players) {
     p.scorecard.reset();
     p.rematchVote = false;
+    p.consecutiveGutters = 0;
   }
 
   room.status = 'playing';
@@ -575,6 +624,10 @@ async function handleWsMessage(socket, rawData) {
   let msg;
   try {
     const text = typeof rawData === 'string' ? rawData : String(rawData);
+    if (text.length > MAX_WS_MESSAGE_BYTES || Buffer.byteLength(text) > MAX_WS_MESSAGE_BYTES) {
+      sendJSON(socket, { type: 'error', code: 'MESSAGE_TOO_LARGE', message: 'Message too large.' });
+      return;
+    }
     msg = JSON.parse(text);
   } catch {
     sendJSON(socket, { type: 'error', code: 'BAD_JSON', message: 'Invalid message format.' });
@@ -590,6 +643,23 @@ async function handleWsMessage(socket, rawData) {
     case 'create_room': {
       // Leave any existing room attached to this socket
       if (socketSessions.has(socket)) await handleExplicitLeave(socket);
+
+      if (!roomCreateLimiter.allow(socketIps.get(socket) || 'unknown')) {
+        sendJSON(socket, {
+          type: 'error',
+          code: 'RATE_LIMITED',
+          message: 'Too many rooms created. Wait a minute and try again.'
+        });
+        return;
+      }
+      if (rooms.size >= MAX_ACTIVE_ROOMS) {
+        sendJSON(socket, {
+          type: 'error',
+          code: 'SERVER_FULL',
+          message: "Santa's Lanes are full right now. Try again in a few minutes."
+        });
+        return;
+      }
 
       const code = generateRoomCode();
       const playerId = crypto.randomUUID();
@@ -607,6 +677,7 @@ async function handleWsMessage(socket, rawData) {
         socket,
         scorecard: new BowlingScorecard(),
         rematchVote: false,
+        consecutiveGutters: 0,
         lastAimAt: 0
       };
 
@@ -614,6 +685,8 @@ async function handleWsMessage(socket, rawData) {
         code,
         status: 'lobby',
         hostId: playerId,
+        // Host's choice when creating the room: off means no blood, farts or toilet humour for anyone in it
+        crude: msg.crude !== false,
         players: [player],
         activePlayerIndex: 0,
         turnState: 'aiming',
@@ -671,6 +744,7 @@ async function handleWsMessage(socket, rawData) {
         socket,
         scorecard: new BowlingScorecard(),
         rematchVote: false,
+        consecutiveGutters: 0,
         lastAimAt: 0
       };
 
@@ -700,7 +774,7 @@ async function handleWsMessage(socket, rawData) {
       }
 
       const player = room.players.find(
-        (p) => p.id === msg.playerId && typeof msg.reconnectToken === 'string' && p.token === msg.reconnectToken
+        (p) => p.id === msg.playerId && timingSafeEqualStrings(p.token, msg.reconnectToken)
       );
       if (!player) {
         sendJSON(socket, { type: 'rejoin_failed', code: 'INVALID_SESSION', message: 'Could not restore your seat.' });
@@ -853,10 +927,10 @@ async function handleWsMessage(socket, rawData) {
       const powerNormalized = Number.isFinite(msg.powerNormalized)
         ? Math.max(0, Math.min(1, msg.powerNormalized))
         : 0.5;
-      const maxBallSpeed = Number.isFinite(msg.maxBallSpeed)
-        ? Math.max(8, Math.min(28, msg.maxBallSpeed))
-        : 18;
-      const speed = Number.isFinite(msg.speed) ? Math.max(4, Math.min(30, msg.speed)) : 5.5 + (maxBallSpeed - 5.5) * powerNormalized;
+      const maxBallSpeed = MAX_BALL_SPEED;
+      const speed = Number.isFinite(msg.speed)
+        ? Math.max(MIN_BALL_SPEED, Math.min(MAX_BALL_SPEED, msg.speed))
+        : 5.5 + (MAX_BALL_SPEED - 5.5) * powerNormalized;
       const spin = Number.isFinite(msg.spin) ? Math.max(-1, Math.min(1, msg.spin)) : 0;
 
       broadcast(
@@ -882,68 +956,20 @@ async function handleWsMessage(socket, rawData) {
       const session = socketSessions.get(socket);
       if (!session) return;
       const room = rooms.get(session.roomCode);
-      if (!room || room.status !== 'playing') return;
 
-      const active = room.players[room.activePlayerIndex];
-      if (!active || active.id !== session.playerId) return;
+      const outcome = applyRollOutcome(room, session.playerId, msg);
+      if (!outcome) return;
 
-      // Prevent duplicate or stale roll_outcome submissions
-      if (typeof msg.rollId === 'number' && msg.rollId !== room.currentRollId) return;
-      if (room.turnState === 'settling') return;
-
-      room.turnState = 'settling';
       room.lastActivityAt = Date.now();
       clearGraceTimer(room);
 
-      const smashedBuilding = Boolean(msg.smashedBuilding);
-      const smashedBuildingSide =
-        msg.smashedBuildingSide === 'left' || msg.smashedBuildingSide === 'right'
-          ? msg.smashedBuildingSide
-          : null;
-      if (smashedBuilding && smashedBuildingSide) {
-        room.smashedBuildings[smashedBuildingSide] = true;
-      }
-
-      const maxPossible = active.scorecard.pinsStanding;
-      let knocked = Number.isFinite(msg.knocked) ? Math.round(msg.knocked) : 0;
-      if (smashedBuilding) {
-        knocked = maxPossible;
-      }
-      knocked = Math.max(0, Math.min(maxPossible, knocked));
-      const isGutter = Boolean(msg.isGutter) && knocked === 0 && !smashedBuilding;
-
-      const prevMask = [...room.standingPins];
-      const result = active.scorecard.recordRoll(knocked, isGutter);
-      room.standingPins = reconcileStandingPinsMask(
-        prevMask,
-        msg.standingMask,
-        active.scorecard.pinsStanding,
-        result.needsRackReset
-      );
-
-      const switchedTurn = advanceTurnIfFrameComplete(room);
-      const finished = allPlayersFinished(room);
-
-      room.currentRollId++;
-      room.turnState = 'aiming';
-
       broadcast(room, {
         type: 'roll_result',
-        actorId: active.id,
-        actorName: active.name,
-        pinsKnocked: knocked,
-        isGutter: result.isGutter,
-        isStrike: result.isStrike,
-        isSpare: result.isSpare,
-        smashedBuilding,
-        smashedBuildingSide,
-        needsRackReset: result.needsRackReset,
-        standingPins: [...room.standingPins],
-        switchedTurn,
+        ...outcome.payload,
         room: serializeRoom(room)
       });
 
-      if (finished) {
+      if (outcome.finished) {
         await finishMatch(room);
       } else {
         scheduleGraceTimerIfActiveDisconnected(room);
@@ -1017,6 +1043,114 @@ function jsonResponse(data, status = 200) {
   });
 }
 
+function getClientIp(req, context) {
+  return (context && context.ip) || req.headers.get('x-nf-client-connection-ip') || 'unknown';
+}
+
+function hostOf(value) {
+  if (!value) return null;
+  try {
+    return new URL(value.includes('://') ? value : `https://${value}`).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A browser only gets a WebSocket when the page that opened it is this site:
+ * its Origin must name the host the request was sent to, one of this deploy's
+ * own URLs, or an entry in ALLOWED_ORIGINS (comma-separated).
+ */
+function isAllowedWebSocketOrigin(req, url) {
+  const originHost = hostOf(req.headers.get('origin'));
+  if (!originHost) return false;
+
+  const allowed = [
+    url.host,
+    req.headers.get('host'),
+    req.headers.get('x-forwarded-host'),
+    process.env.URL,
+    process.env.DEPLOY_PRIME_URL,
+    process.env.DEPLOY_URL,
+    ...(process.env.ALLOWED_ORIGINS || '').split(',')
+  ];
+  return allowed.some((candidate) => hostOf(candidate && candidate.trim()) === originHost);
+}
+
+/** Reads a small JSON object body, or returns null if it is too large or not a JSON object. */
+async function readJsonObjectBody(req) {
+  const declaredLength = Number(req.headers.get('content-length') || 0);
+  if (declaredLength > MAX_HTTP_BODY_BYTES) return null;
+  try {
+    const text = await req.text();
+    if (Buffer.byteLength(text) > MAX_HTTP_BODY_BYTES) return null;
+    const body = JSON.parse(text);
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+const SOLO_TOKEN_REJECTIONS = {
+  missing: [401, 'A solo game session is required to save a score. Finish a new game and try again.'],
+  malformed: [401, 'Invalid solo game session.'],
+  bad_signature: [401, 'Invalid solo game session.'],
+  expired: [401, 'This solo game session has expired. Play a new game to save a score.'],
+  used: [403, 'This game has already been saved to the leaderboard.'],
+  too_soon: [403, 'That game finished too quickly to be saved.']
+};
+
+async function handleSoloScoreSubmission(req, context) {
+  if (!scoreSubmitLimiter.allow(getClientIp(req, context))) {
+    return jsonResponse({ error: 'Too many score submissions. Try again in a few minutes.' }, 429);
+  }
+
+  const body = await readJsonObjectBody(req);
+  if (!body) {
+    return jsonResponse({ error: 'Request body must be a small JSON object.' }, 400);
+  }
+
+  // Multiplayer scores are only ever recorded by the server when a match finishes
+  if (body.mode !== undefined && body.mode !== 'solo') {
+    return jsonResponse({ error: 'Only solo scores can be submitted.' }, 400);
+  }
+
+  const rawName = typeof body.playerName === 'string' ? body.playerName.trim() : '';
+  const playerName = sanitizeName(rawName, '');
+  if (!playerName) {
+    return jsonResponse({ error: 'Player name must be 1 to 16 characters.' }, 400);
+  }
+
+  const issuer = await getSoloTokenIssuer();
+  const session = issuer.verify(body.sessionToken);
+  if (!session.ok) {
+    const [status, error] = SOLO_TOKEN_REJECTIONS[session.reason] || [401, 'Invalid solo game session.'];
+    return jsonResponse({ error }, status);
+  }
+
+  // The score is never taken from the client: it is recomputed from the rolls
+  const totals = scoreCompletedGame(body.rolls);
+  if (!totals) {
+    return jsonResponse({ error: 'Rolls must describe one complete 10-frame game.' }, 400);
+  }
+
+  issuer.consume(session);
+
+  const entry = {
+    id: crypto.randomUUID(),
+    playerName,
+    score: totals.score,
+    mode: 'solo',
+    strikes: totals.strikes,
+    spares: totals.spares,
+    date: new Date().toISOString()
+  };
+
+  const result = await enqueueLeaderboardWrite([entry]);
+  const rank = result.entries.findIndex((e) => e.id === entry.id) + 1;
+  return jsonResponse({ entry, rank: rank || null, ...result }, 201);
+}
+
 export default async (req, context) => {
   cleanupRooms();
   const url = new URL(req.url);
@@ -1028,7 +1162,12 @@ export default async (req, context) => {
       return new Response('Connect with a WebSocket client on /ws', { status: 426 });
     }
 
+    if (!isAllowedWebSocketOrigin(req, url)) {
+      return new Response('Forbidden origin', { status: 403 });
+    }
+
     const { socket, response } = upgradeWebSocket(req, { idleTimeout: 30 });
+    socketIps.set(socket, getClientIp(req, context));
 
     socket.onmessage = (event) => {
       void handleWsMessage(socket, event.data).catch((err) => {
@@ -1053,6 +1192,15 @@ export default async (req, context) => {
     return jsonResponse({ ok: true, activeRooms: rooms.size });
   }
 
+  if (pathname === '/api/solo/start') {
+    if (req.method !== 'POST') return jsonResponse({ error: 'Method not allowed.' }, 405);
+    if (!soloStartLimiter.allow(getClientIp(req, context))) {
+      return jsonResponse({ error: 'Too many games started. Try again in a few minutes.' }, 429);
+    }
+    const issuer = await getSoloTokenIssuer();
+    return jsonResponse({ sessionToken: issuer.issue(), minDurationMs: issuer.minDurationMs }, 201);
+  }
+
   if (pathname === '/api/leaderboard') {
     if (req.method === 'GET') {
       const data = await readLeaderboard();
@@ -1060,51 +1208,7 @@ export default async (req, context) => {
     }
 
     if (req.method === 'POST') {
-      let body;
-      try {
-        body = await req.json();
-      } catch {
-        return jsonResponse({ error: 'Invalid JSON body.' }, 400);
-      }
-
-      if (!body || typeof body !== 'object') {
-        return jsonResponse({ error: 'Request body must be a JSON object.' }, 400);
-      }
-
-      const rawName = typeof body.playerName === 'string' ? body.playerName.trim() : '';
-      const playerName = sanitizeName(rawName, '');
-      if (!playerName) {
-        return jsonResponse({ error: 'Player name must be 1 to 16 characters.' }, 400);
-      }
-
-      const score = Number(body.score);
-      if (!Number.isInteger(score) || score < 0 || score > 300) {
-        return jsonResponse({ error: 'Score must be an integer between 0 and 300.' }, 400);
-      }
-
-      const strikes = body.strikes === undefined ? 0 : Number(body.strikes);
-      const spares = body.spares === undefined ? 0 : Number(body.spares);
-      if (!Number.isInteger(strikes) || strikes < 0 || strikes > 12) {
-        return jsonResponse({ error: 'Strikes must be an integer between 0 and 12.' }, 400);
-      }
-      if (!Number.isInteger(spares) || spares < 0 || spares > 10) {
-        return jsonResponse({ error: 'Spares must be an integer between 0 and 10.' }, 400);
-      }
-
-      const mode = body.mode === 'multiplayer' ? 'multiplayer' : 'solo';
-      const entry = {
-        id: crypto.randomUUID(),
-        playerName,
-        score,
-        mode,
-        strikes,
-        spares,
-        date: new Date().toISOString()
-      };
-
-      const result = await enqueueLeaderboardWrite([entry]);
-      const rank = result.entries.findIndex((e) => e.id === entry.id) + 1;
-      return jsonResponse({ entry, rank: rank || null, ...result }, 201);
+      return handleSoloScoreSubmission(req, context);
     }
 
     return jsonResponse({ error: 'Method not allowed.' }, 405);
@@ -1112,6 +1216,9 @@ export default async (req, context) => {
 
   const roomMatch = pathname.match(/^\/api\/rooms\/([A-Za-z0-9]+)$/);
   if (roomMatch && req.method === 'GET') {
+    if (!roomLookupLimiter.allow(getClientIp(req, context))) {
+      return jsonResponse({ exists: false, error: 'Too many room lookups. Wait a moment and try again.' }, 429);
+    }
     const code = normalizeRoomCode(roomMatch[1]);
     const room = rooms.get(code);
     if (!room) {
@@ -1124,6 +1231,7 @@ export default async (req, context) => {
       status: room.status,
       playerCount: room.players.length,
       connectedCount,
+      crude: room.crude !== false,
       maxPlayers: MAX_PLAYERS,
       canJoin: room.status === 'lobby' && room.players.length < MAX_PLAYERS
     });

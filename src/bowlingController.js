@@ -4,31 +4,94 @@ import { ELF_RADIUS } from './elfManager.js';
 
 export const BALL_RADIUS = 0.24;
 
-function createBowlingBallTexture() {
+// Each palette: base colors for the swirl, plus an accent for the pattern drawn over it
+const BALL_PALETTES = [
+  { name: 'crimson', colors: ['#a4161a', '#e63946', '#ffd166', '#c81d32', '#800f2f'], accent: '#ffffff' },
+  { name: 'pine', colors: ['#0b3d2e', '#1f8a5b', '#b7e4c7', '#14694a', '#062a1f'], accent: '#ffd166' },
+  { name: 'ice', colors: ['#0b3c6d', '#2a8fd4', '#e0f4ff', '#1767a8', '#082848'], accent: '#ffffff' },
+  { name: 'plum', colors: ['#3c096c', '#9d4edd', '#ffc8dd', '#6a1fb0', '#240046'], accent: '#ffd6ff' },
+  { name: 'gold', colors: ['#7a4b00', '#e0a100', '#fff3b0', '#b97a00', '#4d2f00'], accent: '#a4161a' },
+  { name: 'coal', colors: ['#15171c', '#3a3f4b', '#aab2c0', '#22252d', '#08090b'], accent: '#e63946' },
+  { name: 'candy', colors: ['#f8f9fa', '#ffffff', '#ffd6dc', '#f1f3f5', '#dee2e6'], accent: '#d62839' },
+  { name: 'teal', colors: ['#014f56', '#12a5a1', '#c8fff4', '#0a7c7c', '#00343a'], accent: '#ffe066' }
+];
+const BALL_PATTERNS = ['ribbons', 'stripes', 'marble', 'dots', 'sparkle'];
+
+function pickRandom(list) {
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+/** Paints a bowling ball skin: a random palette and pattern unless a look is given. */
+function createBowlingBallTexture(look = {}) {
+  const palette = look.palette || pickRandom(BALL_PALETTES);
+  const pattern = look.pattern || pickRandom(BALL_PATTERNS);
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
 
-  // Deep glossy festive crimson swirl
+  // Glossy swirl base
   const grad = ctx.createLinearGradient(0, 0, 512, 256);
-  grad.addColorStop(0, '#a4161a');
-  grad.addColorStop(0.35, '#e63946');
-  grad.addColorStop(0.55, '#ffd166');
-  grad.addColorStop(0.75, '#c81d32');
-  grad.addColorStop(1, '#800f2f');
+  [0, 0.35, 0.55, 0.75, 1].forEach((stop, i) => grad.addColorStop(stop, palette.colors[i]));
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 256);
 
-  // Subtle peppermint ribbon bands
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.lineWidth = 14;
-  for (let i = -256; i < 768; i += 96) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.bezierCurveTo(i + 80, 90, i + 20, 170, i + 120, 256);
-    ctx.stroke();
+  ctx.strokeStyle = palette.accent;
+  ctx.fillStyle = palette.accent;
+  if (pattern === 'ribbons') {
+    // Curving peppermint ribbon bands
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 14;
+    for (let i = -256; i < 768; i += 96) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.bezierCurveTo(i + 80, 90, i + 20, 170, i + 120, 256);
+      ctx.stroke();
+    }
+  } else if (pattern === 'stripes') {
+    // Bold candy-cane diagonals. 128px spacing keeps the texture seamless around the ball
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 26;
+    for (let i = -256; i < 768; i += 128) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + 256, 256);
+      ctx.stroke();
+    }
+  } else if (pattern === 'marble') {
+    // Thin wandering veins
+    ctx.globalAlpha = 0.4;
+    for (let v = 0; v < 16; v++) {
+      ctx.lineWidth = 1 + Math.random() * 3.5;
+      let x = Math.random() * 512;
+      let y = Math.random() * 256;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      for (let seg = 0; seg < 7; seg++) {
+        x += (Math.random() - 0.5) * 130;
+        y += (Math.random() - 0.5) * 90;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  } else if (pattern === 'dots') {
+    ctx.globalAlpha = 0.6;
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col < 8; col++) {
+        ctx.beginPath();
+        ctx.arc(col * 64 + (row % 2 ? 32 : 0), 28 + row * 50, 10, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else {
+    // 'sparkle': a dusting of glitter flecks
+    for (let f = 0; f < 420; f++) {
+      ctx.globalAlpha = 0.25 + Math.random() * 0.6;
+      const size = 1 + Math.random() * 2.6;
+      ctx.fillRect(Math.random() * 512, Math.random() * 256, size, size);
+    }
   }
+  ctx.globalAlpha = 1;
 
   // Three dark bowling finger holes
   ctx.fillStyle = '#12080a';
@@ -42,6 +105,42 @@ function createBowlingBallTexture() {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function createBallMaterial() {
+  return new THREE.MeshStandardMaterial({
+    map: createBowlingBallTexture(),
+    roughness: 0.1 + Math.random() * 0.22,
+    metalness: 0.15 + Math.random() * 0.3
+  });
+}
+
+const SNOW_FLOOR_Y = -0.22 + BALL_RADIUS;
+
+/** A loose ball bouncing and rolling to rest on the snow beside the lane. */
+function stepBallOnSnow(mesh, vel, dt) {
+  vel.y -= 15.0 * dt;
+  mesh.position.addScaledVector(vel, dt);
+
+  if (mesh.position.y < SNOW_FLOOR_Y) {
+    mesh.position.y = SNOW_FLOOR_Y;
+    if (Math.abs(vel.y) > 0.6) {
+      vel.y = -vel.y * 0.42;
+      vel.x *= 0.86;
+      vel.z *= 0.86;
+    } else {
+      vel.y = 0;
+      vel.x *= Math.pow(0.45, dt);
+      vel.z *= Math.pow(0.45, dt);
+    }
+  }
+
+  const speed = Math.hypot(vel.x, vel.z);
+  if (speed > 0.05) {
+    const rollAxis = new THREE.Vector3(vel.z, 0, -vel.x).normalize();
+    mesh.rotateOnWorldAxis(rollAxis, (speed * dt) / BALL_RADIUS);
+  }
+  return speed;
 }
 
 export class BowlingController {
@@ -58,12 +157,9 @@ export class BowlingController {
 
     // Ball mesh
     const ballGeo = new THREE.SphereGeometry(BALL_RADIUS, 32, 24);
-    const ballMat = new THREE.MeshStandardMaterial({
-      map: createBowlingBallTexture(),
-      roughness: 0.16,
-      metalness: 0.25
-    });
-    this.ball = new THREE.Mesh(ballGeo, ballMat);
+    this.ball = new THREE.Mesh(ballGeo, createBallMaterial());
+    // Balls that smashed a building and were left lying in the snow
+    this.strayBalls = [];
     this.ball.castShadow = true;
     this.ball.receiveShadow = true;
     this.scene.add(this.ball);
@@ -167,6 +263,8 @@ export class BowlingController {
     }
 
     if (this.remoteControlled && (this.phase === 'aim' || this.phase === 'power' || this.phase === 'waiting')) {
+      // The next bowler is already aiming: the ball that smashed a building stays behind in the snow
+      if (this.phase === 'waiting' && this.smashedBuildingThisThrow && this.ball.visible) this.leaveBallInSnow();
       this.phase = this.remoteTarget.phase;
       this.ball.visible = true;
       this.aimGroup.visible = true;
@@ -200,7 +298,43 @@ export class BowlingController {
     this.launchBall(true);
   }
 
+  /** Leaves the ball that just smashed a building where it is, as a copy that keeps rolling to rest. */
+  leaveBallInSnow() {
+    const stray = new THREE.Mesh(this.ball.geometry, this.ball.material);
+    stray.castShadow = true;
+    stray.receiveShadow = true;
+    stray.position.copy(this.ball.position);
+    stray.quaternion.copy(this.ball.quaternion);
+    this.scene.add(stray);
+    this.strayBalls.push({ mesh: stray, vel: this.vel.clone(), resting: false });
+    // The next ball needs its own skin: the stray keeps this one
+    this.ball.material = createBallMaterial();
+    this.smashedBuildingThisThrow = false;
+  }
+
+  /** Removes the balls left in the snow (new game). */
+  clearStrayBalls() {
+    for (const stray of this.strayBalls) {
+      this.scene.remove(stray.mesh);
+      stray.mesh.material.map.dispose();
+      stray.mesh.material.dispose();
+    }
+    this.strayBalls.length = 0;
+    // A new game can start mid-smash: that ball must not be left behind by the reset that follows
+    this.smashedBuildingThisThrow = false;
+  }
+
+  /** A fresh random color and pattern for the next roll. */
+  randomizeBallLook() {
+    const old = this.ball.material;
+    this.ball.material = createBallMaterial();
+    old.map.dispose();
+    old.dispose();
+  }
+
   resetBall() {
+    if (this.smashedBuildingThisThrow && this.ball.visible) this.leaveBallInSnow();
+    else if (this.phase !== 'aim' && this.phase !== 'power') this.randomizeBallLook();
     this.phase = 'aim';
     this.inGutter = false;
     this.jumpedGutter = false;
@@ -315,6 +449,16 @@ export class BowlingController {
   }
 
   update(dt) {
+    for (const stray of this.strayBalls) {
+      if (stray.resting) continue;
+      const speed = stepBallOnSnow(stray.mesh, stray.vel, dt);
+      if (speed < 0.05 && stray.vel.y === 0) stray.resting = true;
+    }
+    // After a building smash the ball keeps rolling while the turn is being scored
+    if (this.phase === 'waiting' && this.smashedBuildingThisThrow && this.ball.visible) {
+      stepBallOnSnow(this.ball, this.vel, dt);
+    }
+
     if (this.remoteControlled && (this.phase === 'aim' || this.phase === 'power')) {
       const lerpFactor = Math.min(1, dt * 16);
       this.laneX = THREE.MathUtils.lerp(this.laneX, this.remoteTarget.laneX, lerpFactor);
@@ -498,35 +642,12 @@ export class BowlingController {
 
     if (this.phase === 'settling') {
       // Keep rolling & bouncing the ball with physics if still visible (e.g. after smashing a building!)
-      if (this.ball.visible) {
-        this.vel.y -= 15.0 * dt;
-        this.ball.position.addScaledVector(this.vel, dt);
-
-        const snowFloorY = -0.22 + BALL_RADIUS;
-        if (this.ball.position.y < snowFloorY) {
-          this.ball.position.y = snowFloorY;
-          if (Math.abs(this.vel.y) > 0.6) {
-            this.vel.y = -this.vel.y * 0.42;
-            this.vel.x *= 0.86;
-            this.vel.z *= 0.86;
-          } else {
-            this.vel.y = 0;
-            this.vel.x *= Math.pow(0.45, dt);
-            this.vel.z *= Math.pow(0.45, dt);
-          }
-        }
-
-        const speed = Math.hypot(this.vel.x, this.vel.z);
-        if (speed > 0.05) {
-          const rollAxis = new THREE.Vector3(this.vel.z, 0, -this.vel.x).normalize();
-          this.ball.rotateOnWorldAxis(rollAxis, (speed * dt) / BALL_RADIUS);
-        }
-      }
+      if (this.ball.visible) stepBallOnSnow(this.ball, this.vel, dt);
 
       this.settleTimer -= dt;
       if (this.settleTimer <= 0) {
         this.phase = 'waiting';
-        this.ball.visible = false;
+        if (!this.smashedBuildingThisThrow) this.ball.visible = false;
         const standingNow = this.elfManager.getStandingCount();
         const pinsKnocked = Math.max(0, this.standingBeforeThrow - standingNow);
         this.onThrowSettled({

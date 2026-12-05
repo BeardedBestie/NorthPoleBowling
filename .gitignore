@@ -4,3 +4,8 @@ dist/
 
 # Local Netlify folder
 .netlify
+
+# Local caches and raw source assets (optimized copies live in public/audio and models/)
+.vite/
+sounds/
+models/source/

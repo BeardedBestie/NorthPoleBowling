@@ -1,6 +1,22 @@
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-const CACHE_NAME = 'north-pole-bowling-models-v2';
+const CACHE_PREFIX = 'north-pole-bowling-models-';
+// Bump the version whenever a file in /models changes: cached models are never re-downloaded otherwise
+const CACHE_NAME = `${CACHE_PREFIX}v3`;
+
+// Free the storage held by model caches from earlier versions
+if (typeof window !== 'undefined' && 'caches' in window) {
+  caches
+    .keys()
+    .then((names) =>
+      Promise.all(
+        names
+          .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)
+          .map((name) => caches.delete(name))
+      )
+    )
+    .catch(() => {});
+}
 
 /**
  * Loads a GLB model using the browser's persistent Cache API so models are

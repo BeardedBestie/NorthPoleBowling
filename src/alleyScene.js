@@ -381,6 +381,57 @@ function buildStandingPinGrabber(scene, metalDark, metalGold, clawRed) {
   return grabber;
 }
 
+/**
+ * A low-poly mountain: a cone with craggy ridges and gullies, painted per face with rock strata
+ * below an uneven snowline and snow above it.
+ */
+function createMountainGeometry(radius, height, segments, seed) {
+  const cone = new THREE.ConeGeometry(radius, height, segments * 2, 6, true);
+  const pos = cone.attributes.position;
+  // Keyed on position so the duplicated seam and apex vertices move together
+  const hash = (x, y, z, k) => {
+    const n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + (seed + k) * 4.7123) * 43758.5453;
+    return n - Math.floor(n);
+  };
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const t = y / height + 0.5;
+    if (t > 0.985) continue;
+    const angle = Math.atan2(z, x);
+    // Broad ridges running down from the summit, plus per-vertex roughness that fades toward the top
+    const ridge = 1 + 0.13 * Math.sin(angle * 3 + seed * 1.7) + 0.06 * Math.sin(angle * 7 + seed);
+    const rough = 1 + (hash(x, y, z, 0) - 0.5) * 0.3 * (1 - t * 0.5);
+    pos.setX(i, x * ridge * rough);
+    pos.setZ(i, z * ridge * rough);
+    if (t > 0.02) pos.setY(i, y + (hash(x, y, z, 1) - 0.5) * height * 0.07);
+  }
+
+  const geo = cone.toNonIndexed();
+  cone.dispose();
+  const p = geo.attributes.position;
+  const colors = new Float32Array(p.count * 3);
+  const rock = [new THREE.Color('#273a59'), new THREE.Color('#1f2f4b'), new THREE.Color('#31476c')];
+  const snow = [new THREE.Color('#e6f1fc'), new THREE.Color('#d2e2f4'), new THREE.Color('#f4f9ff')];
+  for (let f = 0; f < p.count; f += 3) {
+    const cx = (p.getX(f) + p.getX(f + 1) + p.getX(f + 2)) / 3;
+    const cy = (p.getY(f) + p.getY(f + 1) + p.getY(f + 2)) / 3;
+    const cz = (p.getZ(f) + p.getZ(f + 1) + p.getZ(f + 2)) / 3;
+    const t = cy / height + 0.5;
+    const angle = Math.atan2(cz, cx);
+    const pick = hash(cx, cy, cz, 2);
+    const snowline = 0.55 + 0.08 * Math.sin(angle * 4 + seed * 2.3) + (hash(cx, cy, cz, 3) - 0.5) * 0.12;
+    // Snow above the line, and the odd drifted patch caught on the rock just below it
+    const snowy = t > snowline || (t > snowline - 0.16 && pick > 0.82);
+    const c = (snowy ? snow : rock)[Math.floor(pick * 2.999)];
+    for (let v = 0; v < 3; v++) c.toArray(colors, (f + v) * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export function buildAlleyScene(scene) {
   scene.background = new THREE.Color('#0c172b');
   scene.fog = new THREE.FogExp2('#0c172b', 0.0105);
@@ -424,8 +475,7 @@ export function buildAlleyScene(scene) {
   scene.add(snowFloor);
 
   // Distant Snow-Capped Alpine Mountain Range (proportioned so snowy peaks sit cleanly in view!)
-  const rockMat = new THREE.MeshStandardMaterial({ color: '#273a59', roughness: 0.92, flatShading: true });
-  const snowCapMat = new THREE.MeshStandardMaterial({ color: '#e6f1fc', roughness: 0.85, flatShading: true });
+  const mountainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
   const mountainSpecs = [
     // Far back skyline behind the pinsetter (visible snow caps above the marquee & trees)
     { x: -32, z: -40, r: 12, h: 10.5, seg: 6, rot: 0.4 },
@@ -441,23 +491,24 @@ export function buildAlleyScene(scene) {
     { x: 35, z: -6, r: 10, h: 8.0, seg: 6, rot: 0.3 }
   ];
 
-  for (const m of mountainSpecs) {
+  mountainSpecs.forEach((m, idx) => {
     const mGroup = new THREE.Group();
-    const peak = new THREE.Mesh(new THREE.ConeGeometry(m.r, m.h, m.seg), rockMat);
+    const peak = new THREE.Mesh(createMountainGeometry(m.r, m.h, m.seg, idx + 1), mountainMat);
     peak.position.y = m.h / 2 - 0.3;
     mGroup.add(peak);
 
-    // Snow cap perched seamlessly on upper ~42% of the peak
-    const capH = m.h * 0.44;
-    const capR = m.r * 0.45;
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(capR, capH, m.seg), snowCapMat);
-    cap.position.y = m.h - capH / 2 - 0.28;
-    mGroup.add(cap);
+    // A lower shoulder peak so each mountain reads as a massif rather than a lone cone
+    const sh = m.h * (0.52 + (idx % 3) * 0.07);
+    const sr = m.r * 0.62;
+    const shoulder = new THREE.Mesh(createMountainGeometry(sr, sh, m.seg, idx + 31), mountainMat);
+    const side = idx % 2 === 0 ? 1 : -1;
+    shoulder.position.set(side * m.r * 0.6, sh / 2 - 0.3, m.r * 0.28);
+    mGroup.add(shoulder);
 
     mGroup.position.set(m.x, 0, m.z);
     mGroup.rotation.y = m.rot;
     scene.add(mGroup);
-  }
+  });
 
   // Main Bowling Lane
   const laneTex = createLaneTexture();
@@ -751,6 +802,8 @@ export function buildAlleyScene(scene) {
     hasStanding: false,
     onSweepPass: null,
     onComplete: null,
+    // Called with the new phase name each time the cycle moves on
+    onPhase: null,
 
     trigger(standingElves, onSweepPass, onComplete) {
       if (this.active) return;
@@ -779,6 +832,12 @@ export function buildAlleyScene(scene) {
 
       beaconMat.emissiveIntensity = 1.1 + Math.sin(elapsed * 18) * 0.9;
 
+      const phaseBefore = this.phase;
+      this.advance(dt);
+      if (this.phase !== phaseBefore && this.onPhase) this.onPhase(this.phase);
+    },
+
+    advance(dt) {
       if (this.phase === 'grab-down') {
         this.progress += dt * 3.0;
         const t = Math.min(1, this.progress);
