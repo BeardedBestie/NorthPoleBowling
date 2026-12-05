@@ -25,6 +25,20 @@ const CAMERA_PRESETS = {
   overhead: { pos: new THREE.Vector3(0, 12.5, -1.5), target: new THREE.Vector3(0, 0, -6.0) }
 };
 
+// On narrow portrait mobile screens, turn the close-up view slightly right and pull back
+// a touch so the right-most elf (pin 10) isn't cut off and all 10 elves stay centered.
+const MOBILE_PINS_PRESET = {
+  pos: new THREE.Vector3(1.75, 1.95, -4.2),
+  target: new THREE.Vector3(0.28, 0.65, PIN_DECK_Z)
+};
+
+function getCameraPreset(presetName) {
+  if (presetName === 'pins' && window.innerWidth < window.innerHeight) {
+    return MOBILE_PINS_PRESET;
+  }
+  return CAMERA_PRESETS[presetName];
+}
+
 // DOM elements
 const container = document.getElementById('canvas-container');
 const loadingOverlay = document.getElementById('loading-overlay');
@@ -1107,6 +1121,7 @@ function renderScorecard() {
 
 function renderPlayersModal() {
   playersListEl.innerHTML = '';
+  const showScores = !inSplash && players.some((pl) => pl.scorecard.rolls.length > 0);
   players.forEach((p, idx) => {
     const row = document.createElement('div');
     row.className = 'player-row';
@@ -1116,13 +1131,18 @@ function renderPlayersModal() {
     badge.textContent = String(idx + 1);
     row.appendChild(badge);
 
+    const defaultName = `Player ${idx + 1}`;
+    const isDefaultName = /^Player \d+$/.test(p.name);
+    if (isDefaultName) p.name = defaultName;
+
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'player-name-input';
-    input.value = p.name;
+    input.placeholder = defaultName;
+    input.value = isDefaultName ? '' : p.name;
     input.maxLength = 16;
     input.addEventListener('input', (e) => {
-      p.name = e.target.value.trim() || `Player ${idx + 1}`;
+      p.name = e.target.value.trim() || defaultName;
       renderScorecard();
     });
     row.appendChild(input);
@@ -1138,10 +1158,12 @@ function renderPlayersModal() {
     });
     row.appendChild(bumperBtn);
 
-    const sc = document.createElement('div');
-    sc.className = 'player-row-score';
-    sc.textContent = `${p.scorecard.getTotalScore()}`;
-    row.appendChild(sc);
+    if (showScores) {
+      const sc = document.createElement('div');
+      sc.className = 'player-row-score';
+      sc.textContent = `${p.scorecard.getTotalScore()}`;
+      row.appendChild(sc);
+    }
 
     if (players.length > 1) {
       const rem = document.createElement('button');
@@ -1183,7 +1205,7 @@ function syncLaneThumbUI(val) {
 }
 
 function transitionCameraTo(presetName, speed = 2.4) {
-  const preset = CAMERA_PRESETS[presetName];
+  const preset = getCameraPreset(presetName);
   if (!preset) return;
   camTransition = {
     startPos: camera.position.clone(),
@@ -2612,6 +2634,9 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (!inSplash && (activeCamMode === 'pins' || (activeCamMode === 'dynamic' && dynamicStage === 'pins'))) {
+    transitionCameraTo('pins', 3.0);
+  }
 });
 
 wireMultiplayerEvents();

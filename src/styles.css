@@ -757,6 +757,15 @@ body.splash-active #splash-overlay {
   font-size: 0.88rem;
 }
 
+.player-name-input::placeholder {
+  color: rgba(255, 232, 196, 0.55);
+  transition: color 0.12s ease;
+}
+
+.player-name-input:focus::placeholder {
+  color: transparent;
+}
+
 .player-row-score {
   font-family: 'Fredoka', sans-serif;
   font-size: 0.82rem;
