@@ -28,13 +28,27 @@
       <div class="splash-bowling-neon">Bowling</div>
     </div>
 
-    <button id="btn-splash-start" class="splash-start-btn">
-      <!-- Floating 3D Cutout of the Real Elf's Full Head & Hat playing Idle Animation -->
-      <span class="elf-floating-head">
-        <canvas id="elf-portrait-canvas" width="160" height="160" aria-hidden="true"></canvas>
-      </span>
-      <span>START GAME</span>
-    </button>
+    <div class="splash-actions">
+      <button id="btn-splash-start" class="splash-start-btn">
+        <!-- Floating 3D Cutout of the Real Elf's Full Head & Hat playing Idle Animation -->
+        <span class="elf-floating-head">
+          <canvas id="elf-portrait-canvas" width="160" height="160" aria-hidden="true"></canvas>
+        </span>
+        <span>START GAME</span>
+      </button>
+      <button id="btn-splash-leaderboard" class="splash-lb-btn" title="View Top 20 Leaderboard">
+        &#127942; LEADERBOARD
+      </button>
+    </div>
+  </div>
+
+  <!-- Top-Left Online Room Pill (shown only during Online Multiplayer) -->
+  <div id="mp-room-pill" class="mp-room-pill hidden">
+    <span id="mp-conn-dot" class="mp-conn-dot connected" title="Connected"></span>
+    <span class="mp-room-label">ROOM</span>
+    <strong id="mp-room-code-badge">-----</strong>
+    <button id="btn-mp-copy-hud" class="mp-pill-btn" title="Copy Invite Link">&#128279;</button>
+    <button id="btn-mp-leave-hud" class="mp-pill-btn mp-pill-leave" title="Leave Online Room">Leave</button>
   </div>
 
   <!-- Top-Center 10-Frame Wooden Bowling Scorecard -->
@@ -54,6 +68,126 @@
 
     <!-- Multiplayer Quick Tabs (shown when 2+ players are active) -->
     <div id="player-tabs" class="player-tabs hidden"></div>
+
+    <!-- Online Turn & Status Banner -->
+    <div id="mp-turn-banner" class="mp-turn-banner hidden"></div>
+  </div>
+
+  <!-- Mode Selector Modal (Solo / Online Create / Online Join) -->
+  <div id="mode-select-modal" class="modal-backdrop hidden">
+    <div class="wood-modal mode-select-card">
+      <div class="modal-header">
+        <h2>&#127923; Choose Game Mode</h2>
+        <button id="btn-close-mode" class="icon-btn" title="Back">&times;</button>
+      </div>
+      <p class="modal-sub">Bowl solo, pass-and-play locally, or challenge friends online in real time!</p>
+      <div class="mode-cards-list">
+        <button id="btn-mode-solo" class="mode-choice-btn mode-choice-solo">
+          <span class="mode-choice-icon">&#127876;</span>
+          <span class="mode-choice-text">
+            <strong>Solo Play</strong>
+            <small>Classic 10-frame single-player bowling</small>
+          </span>
+        </button>
+        <button id="btn-mode-create" class="mode-choice-btn mode-choice-online">
+          <span class="mode-choice-icon">&#127760;</span>
+          <span class="mode-choice-text">
+            <strong>Create Private Room</strong>
+            <small>Host an online 2–4 player match with an invite link</small>
+          </span>
+        </button>
+        <button id="btn-mode-join" class="mode-choice-btn mode-choice-join">
+          <span class="mode-choice-icon">&#128273;</span>
+          <span class="mode-choice-text">
+            <strong>Join Online Room</strong>
+            <small>Enter a 5-character room code to join friends</small>
+          </span>
+        </button>
+      </div>
+      <div class="mode-secondary-row">
+        <button id="btn-mode-local-multi" class="btn-modal-cancel">Local Pass &amp; Play (2–4)</button>
+        <button id="btn-mode-leaderboard" class="btn-modal-add">&#127942; Leaderboard</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Online Create / Join Room Dialog -->
+  <div id="online-entry-modal" class="modal-backdrop hidden">
+    <div class="wood-modal online-entry-card">
+      <div class="modal-header">
+        <h2 id="online-entry-title">Create Private Room</h2>
+        <button id="btn-close-online-entry" class="icon-btn" title="Close">&times;</button>
+      </div>
+      <p class="modal-sub" id="online-entry-sub">Pick your North Pole display name to enter the lanes.</p>
+      <div class="online-form">
+        <label class="online-field">
+          <span>Display Name (1–16 chars)</span>
+          <input type="text" id="online-name-input" class="player-name-input" maxlength="16" placeholder="e.g. Frosty" autocomplete="nickname" />
+        </label>
+        <div id="online-code-row" class="online-field hidden">
+          <label for="online-code-input">Room Code</label>
+          <input type="text" id="online-code-input" class="player-name-input room-code-input" maxlength="6" placeholder="e.g. K7P9M" autocomplete="off" />
+          <div id="online-code-status" class="online-code-status"></div>
+        </div>
+        <div class="online-bumper-row">
+          <label for="online-bumpers-toggle">Candy-Cane Bumpers on my turns</label>
+          <input type="checkbox" id="online-bumpers-toggle" />
+        </div>
+        <div id="online-entry-error" class="online-error hidden"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-online-back" class="btn-modal-cancel">Back</button>
+        <button id="btn-online-submit" class="btn-modal-play">Create Room</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Online Multiplayer Lobby Modal -->
+  <div id="online-lobby-modal" class="modal-backdrop hidden">
+    <div class="wood-modal online-lobby-card">
+      <div class="modal-header">
+        <h2>&#127876; Online Bowling Lobby</h2>
+        <button id="btn-lobby-close" class="icon-btn" title="Leave Room">&times;</button>
+      </div>
+      <div class="lobby-code-bar">
+        <div class="lobby-code-info">
+          <span class="lobby-code-lbl">ROOM CODE</span>
+          <span id="lobby-room-code" class="lobby-code-val">-----</span>
+        </div>
+        <button id="btn-lobby-copy" class="btn-lobby-copy">&#128279; Copy Invite Link</button>
+      </div>
+      <p id="lobby-status-text" class="modal-sub">Waiting for bowlers (1/4)...</p>
+      <div id="lobby-players-list" class="players-list"></div>
+      <div id="lobby-error" class="online-error hidden"></div>
+      <div class="modal-actions">
+        <button id="btn-lobby-leave" class="btn-modal-danger">Leave Room</button>
+        <button id="btn-lobby-start" class="btn-modal-play" disabled>Start Match</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Persistent Global Leaderboard Modal -->
+  <div id="leaderboard-modal" class="modal-backdrop hidden">
+    <div class="wood-modal leaderboard-card">
+      <div class="modal-header">
+        <h2>&#127942; North Pole Leaderboard</h2>
+        <button id="btn-close-leaderboard" class="icon-btn" title="Close">&times;</button>
+      </div>
+      <div class="lb-toolbar">
+        <div class="lb-filter-tabs" id="lb-filter-tabs">
+          <button class="lb-tab active" data-lb-filter="all">All</button>
+          <button class="lb-tab" data-lb-filter="multiplayer">Online</button>
+          <button class="lb-tab" data-lb-filter="solo">Solo</button>
+        </div>
+        <button id="btn-lb-refresh" class="lb-refresh-btn" title="Refresh Leaderboard">&#8635; Refresh</button>
+      </div>
+      <div id="leaderboard-list" class="leaderboard-list">
+        <div class="lb-empty">Loading scores...</div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-lb-close-ok" class="btn-modal-play">Back to Lanes</button>
+      </div>
+    </div>
   </div>
 
   <!-- Step 1 Modal: How Many Players? -->
@@ -138,8 +272,22 @@
       </div>
       <p class="modal-sub" id="gameover-subtitle">What a game at Santa's Lanes!</p>
       <div id="gameover-scores" class="gameover-scores"></div>
-      <div class="modal-actions">
-        <button id="btn-gameover-players" class="btn-modal-add">Change Players</button>
+
+      <!-- Solo Leaderboard Submit -->
+      <div id="gameover-solo-submit" class="gameover-solo-submit hidden">
+        <div class="solo-submit-row">
+          <input type="text" id="solo-lb-name" class="player-name-input" maxlength="16" placeholder="Your name for Leaderboard" />
+          <button id="btn-solo-lb-save" class="btn-solo-lb-save">Save Score</button>
+        </div>
+        <div id="solo-lb-status" class="solo-lb-status"></div>
+      </div>
+
+      <!-- Online Multiplayer Post-Match Status & Rematch Progress -->
+      <div id="gameover-mp-status" class="gameover-mp-status hidden"></div>
+
+      <div class="modal-actions gameover-actions">
+        <button id="btn-gameover-leaderboard" class="btn-modal-cancel">&#127942; Leaderboard</button>
+        <button id="btn-gameover-players" class="btn-modal-add">Change Mode</button>
         <button id="btn-gameover-again" class="btn-modal-play">Play Again!</button>
       </div>
     </div>
@@ -160,14 +308,19 @@
     </div>
   </div>
 
-  <!-- Top-Right Settings Cog + Popover -->
+  <!-- Top-Right Leaderboard & Settings Cog + Popover -->
   <div id="settings-wrap">
-    <button id="btn-settings-cog" class="settings-cog-btn" title="Game Settings" aria-label="Game Settings">
-      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3.2" />
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-      </svg>
-    </button>
+    <div class="top-right-btns">
+      <button id="btn-hud-leaderboard" class="settings-cog-btn lb-hud-btn" title="North Pole Leaderboard" aria-label="North Pole Leaderboard">
+        &#127942;
+      </button>
+      <button id="btn-settings-cog" class="settings-cog-btn" title="Game Settings" aria-label="Game Settings">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3.2" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+    </div>
 
     <div id="settings-popover" class="settings-popover hidden">
       <div class="settings-title">Settings</div>

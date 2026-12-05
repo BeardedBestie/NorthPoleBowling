@@ -729,6 +729,54 @@ export class ElfPinManager {
     ).length;
   }
 
+  getStandingMask() {
+    return this.elves.map(
+      (e) => e.state === 'standing' || e.state === 'waving' || e.state === 'dancing'
+    );
+  }
+
+  reconcileStandingMask(mask) {
+    if (!Array.isArray(mask) || mask.length !== this.elves.length) return;
+    this.pendingChainHits.length = 0;
+    this.shatteredParts.clearAll();
+    const positions = getPinPositions(this.config.formation);
+
+    for (let i = 0; i < this.elves.length; i++) {
+      const elf = this.elves[i];
+      const shouldStand = Boolean(mask[i]);
+      const p = positions[i] || elf.homePos;
+
+      if (shouldStand) {
+        const alreadyStanding =
+          elf.root.visible &&
+          (elf.state === 'standing' || elf.state === 'waving' || elf.state === 'dancing');
+        if (!alreadyStanding) {
+          elf.homePos.set(p.x, 0, p.z);
+          elf.root.visible = true;
+          elf.grabbedByClaw = false;
+          elf.liftedByGrabber = false;
+          elf.root.position.set(p.x, 0, p.z);
+          elf.root.rotation.set(0, 0, 0);
+          elf.pivot.position.set(0, 0, 0);
+          elf.pivot.quaternion.identity();
+          elf.model.position.set(0, 0, 0);
+          elf.vel.set(0, 0, 0);
+          elf.angVel.set(0, 0, 0);
+          elf.slideVel.set(0, 0, 0);
+          elf.tiltQuat.identity();
+          elf.state = 'standing';
+          elf.idleName = this.pickIdleClipName(i);
+          this.playClip(elf, elf.idleName, { loop: THREE.LoopRepeat, fade: 0.12, randomPhase: true });
+        }
+      } else {
+        elf.root.visible = false;
+        elf.grabbedByClaw = false;
+        elf.liftedByGrabber = false;
+        elf.state = 'swept';
+      }
+    }
+  }
+
   hasFallenToSweep() {
     return (
       this.shatteredParts.parts.length > 0 ||

@@ -210,4 +210,42 @@ export class BowlingScorecard {
     }
     return total;
   }
+
+  getStats() {
+    const frames = this.getFrames();
+    let strikes = 0;
+    let spares = 0;
+    for (const f of frames) {
+      for (const sym of f.symbols) {
+        if (sym === 'X') strikes++;
+        else if (sym === '/') spares++;
+      }
+    }
+    return { strikes, spares };
+  }
+
+  loadRolls(rolls) {
+    this.reset();
+    if (!Array.isArray(rolls)) return;
+    for (const raw of rolls) {
+      if (this.gameOver) break;
+      const pins = Number.isFinite(raw) ? Math.max(0, Math.min(10, Math.round(raw))) : 0;
+      this.recordRoll(pins, pins === 0);
+    }
+  }
+
+  serialize() {
+    const stats = this.getStats();
+    return {
+      rolls: [...this.rolls],
+      frameIndex: this.frameIndex,
+      rollInFrame: this.rollInFrame,
+      pinsStanding: this.pinsStanding,
+      gameOver: this.gameOver,
+      lastEvent: this.lastEvent,
+      totalScore: this.getTotalScore(),
+      strikes: stats.strikes,
+      spares: stats.spares
+    };
+  }
 }

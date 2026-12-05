@@ -50,6 +50,7 @@ export class BowlingController {
     this.elfManager = elfManager;
     this.worldProps = callbacks.worldProps || null;
     this.onThrowStart = callbacks.onThrowStart || (() => {});
+    this.onLocalThrowLaunch = callbacks.onLocalThrowLaunch || (() => {});
     this.onEnterPinDeck = callbacks.onEnterPinDeck || (() => {});
     this.onBuildingSmashed = callbacks.onBuildingSmashed || (() => {});
     this.onThrowSettled = callbacks.onThrowSettled || (() => {});
@@ -126,16 +127,77 @@ export class BowlingController {
     this.lastLaunchPower = 0;
     this.standingBeforeThrow = 10;
     this.enteredPinDeck = false;
+    this.remoteControlled = false;
+    this.isRemoteThrow = false;
+    this.remoteTarget = {
+      laneX: 0,
+      aimAngle: 0,
+      powerNormalized: 0.5,
+      phase: 'aim'
+    };
 
     this.resetBall();
   }
 
-  setLaneX(x) {
+  setRemoteControlled(remote) {
+    this.remoteControlled = Boolean(remote);
+  }
+
+  setLaneX(x, fromRemote = false) {
+    if (this.remoteControlled && !fromRemote) return;
     this.laneX = THREE.MathUtils.clamp(x, -1.1, 1.1);
     if (this.phase === 'aim' || this.phase === 'power') {
       this.ball.position.x = this.laneX;
       this.aimGroup.position.x = this.laneX;
     }
+  }
+
+  applyRemoteAim({ laneX, aimAngle, powerNormalized, phase }) {
+    if (Number.isFinite(laneX)) {
+      this.remoteTarget.laneX = THREE.MathUtils.clamp(laneX, -1.1, 1.1);
+    }
+    if (Number.isFinite(aimAngle)) {
+      this.remoteTarget.aimAngle = THREE.MathUtils.clamp(aimAngle, -this.maxAimAngle, this.maxAimAngle);
+    }
+    if (Number.isFinite(powerNormalized)) {
+      this.remoteTarget.powerNormalized = THREE.MathUtils.clamp(powerNormalized, 0, 1);
+    }
+    if (phase === 'aim' || phase === 'power') {
+      this.remoteTarget.phase = phase;
+    }
+
+    if (this.remoteControlled && (this.phase === 'aim' || this.phase === 'power' || this.phase === 'waiting')) {
+      this.phase = this.remoteTarget.phase;
+      this.ball.visible = true;
+      this.aimGroup.visible = true;
+      if (this.phase === 'power') {
+        this.lockedAimAngle = this.remoteTarget.aimAngle;
+      }
+    }
+  }
+
+  launchRemoteThrow({ laneX, aimAngle, powerNormalized, maxBallSpeed }) {
+    this.laneX = THREE.MathUtils.clamp(Number.isFinite(laneX) ? laneX : 0, -1.1, 1.1);
+    this.lockedAimAngle = THREE.MathUtils.clamp(
+      Number.isFinite(aimAngle) ? aimAngle : 0,
+      -this.maxAimAngle,
+      this.maxAimAngle
+    );
+    this.aimNormalized = this.lockedAimAngle / this.maxAimAngle;
+    this.powerNormalized = THREE.MathUtils.clamp(
+      Number.isFinite(powerNormalized) ? powerNormalized : 0.5,
+      0,
+      1
+    );
+    if (Number.isFinite(maxBallSpeed)) {
+      this.maxBallSpeed = THREE.MathUtils.clamp(maxBallSpeed, 8, 28);
+    }
+    this.ball.visible = true;
+    this.ball.position.set(this.laneX, BALL_RADIUS, LANE_START_Z);
+    this.ball.rotation.set(0, 0, 0);
+    this.aimGroup.position.set(this.laneX, 0, LANE_START_Z);
+    this.aimGroup.rotation.y = -this.lockedAimAngle;
+    this.launchBall(true);
   }
 
   resetBall() {
@@ -144,6 +206,7 @@ export class BowlingController {
     this.jumpedGutter = false;
     this.targetBuildingSide = null;
     this.smashedBuildingThisThrow = false;
+    this.isRemoteThrow = false;
     this.settleTimer = 0;
     this.hitElvesThisThrow.clear();
     this.vel.set(0, 0, 0);
@@ -152,8 +215,18 @@ export class BowlingController {
     this.ball.rotation.set(0, 0, 0);
     this.aimGroup.visible = true;
     this.aimGroup.position.set(this.laneX, 0, LANE_START_Z);
+    this.aimGroup.rotation.y = 0;
     this.aimPhaseT = 0;
+    this.aimNormalized = 0;
+    this.lockedAimAngle = 0;
     this.powerPhaseT = 0;
+    this.powerNormalized = 0.5;
+    this.remoteTarget = {
+      laneX: this.laneX,
+      aimAngle: 0,
+      powerNormalized: 0.5,
+      phase: 'aim'
+    };
   }
 
   /**
@@ -162,6 +235,7 @@ export class BowlingController {
    *  - In 'power' phase: locks power and launches the ball!
    */
   handlePrimaryAction() {
+    if (this.remoteControlled) return this.phase;
     if (this.phase === 'aim') {
       this.lockedAimAngle = this.aimNormalized * this.maxAimAngle;
       this.phase = 'power';
@@ -169,14 +243,15 @@ export class BowlingController {
       return 'power';
     }
     if (this.phase === 'power') {
-      this.launchBall();
+      this.launchBall(false);
       return 'rolling';
     }
     return this.phase;
   }
 
-  launchBall() {
+  launchBall(isRemote = false) {
     this.phase = 'rolling';
+    this.isRemoteThrow = Boolean(isRemote);
     this.aimGroup.visible = false;
     this.hitElvesThisThrow.clear();
     this.inGutter = false;
@@ -215,17 +290,46 @@ export class BowlingController {
       }
     }
 
+    if (!isRemote) {
+      this.onLocalThrowLaunch({
+        laneX: this.laneX,
+        aimAngle: this.lockedAimAngle,
+        powerNormalized: this.powerNormalized,
+        speed,
+        spin: 0,
+        maxBallSpeed: this.maxBallSpeed
+      });
+    }
+
     this.onThrowStart(speed, this.powerNormalized, willSmashBuilding);
   }
 
-  getAimDegrees() {
-    const angle = this.phase === 'aim'
+  getAimAngleRadians() {
+    return this.phase === 'aim'
       ? this.aimNormalized * this.maxAimAngle
       : this.lockedAimAngle;
-    return THREE.MathUtils.radToDeg(angle);
+  }
+
+  getAimDegrees() {
+    return THREE.MathUtils.radToDeg(this.getAimAngleRadians());
   }
 
   update(dt) {
+    if (this.remoteControlled && (this.phase === 'aim' || this.phase === 'power')) {
+      const lerpFactor = Math.min(1, dt * 16);
+      this.laneX = THREE.MathUtils.lerp(this.laneX, this.remoteTarget.laneX, lerpFactor);
+      const targetNorm = this.remoteTarget.aimAngle / this.maxAimAngle;
+      this.aimNormalized = THREE.MathUtils.lerp(this.aimNormalized, targetNorm, lerpFactor);
+      this.lockedAimAngle = THREE.MathUtils.lerp(this.lockedAimAngle, this.remoteTarget.aimAngle, lerpFactor);
+      this.powerNormalized = THREE.MathUtils.lerp(this.powerNormalized, this.remoteTarget.powerNormalized, lerpFactor);
+
+      const angle = this.phase === 'aim' ? this.aimNormalized * this.maxAimAngle : this.lockedAimAngle;
+      this.aimGroup.position.set(this.laneX, 0, LANE_START_Z);
+      this.aimGroup.rotation.y = -angle;
+      this.ball.position.set(this.laneX, BALL_RADIUS, LANE_START_Z);
+      return;
+    }
+
     if (this.phase === 'aim') {
       this.aimPhaseT += dt * 2.15;
       this.aimNormalized = Math.sin(this.aimPhaseT);
@@ -429,7 +533,9 @@ export class BowlingController {
           pinsKnocked,
           isGutter: this.inGutter && !this.smashedBuildingThisThrow && pinsKnocked === 0,
           smashedBuilding: this.smashedBuildingThisThrow,
-          powerNormalized: this.lastLaunchPower
+          smashedBuildingSide: this.targetBuildingSide,
+          powerNormalized: this.lastLaunchPower,
+          isRemoteThrow: this.isRemoteThrow
         });
       }
     }
