@@ -67,7 +67,7 @@
 
   <!-- Top-Center 10-Frame Wooden Bowling Scorecard -->
   <div id="hud-top">
-    <div class="bowling-scorecard" id="bowling-scorecard">
+    <div class="bowling-scorecard" id="bowling-scorecard" role="button" tabindex="0" title="Show the full scorecard" aria-label="Show the full scorecard">
       <div class="scorecard-snow-rim"></div>
       <div class="player-ribbon" id="player-ribbon">
         <span class="player-turn-dot"></span>
@@ -148,7 +148,7 @@
           <input type="checkbox" id="online-bumpers-toggle" />
         </div>
         <div id="online-crude-row" class="online-bumper-row hidden">
-          <label for="online-crude-toggle">Crudeness <span class="crude-hint">blood, farts &amp; toilet humour · off for kid-friendly rooms</span></label>
+          <label for="online-crude-toggle">Crudeness</label>
           <input type="checkbox" id="online-crude-toggle" checked />
         </div>
         <div id="online-entry-error" class="online-error hidden"></div>
@@ -241,13 +241,24 @@
       </div>
       <div id="players-list" class="players-list"></div>
       <div class="online-bumper-row players-crude-row">
-        <label for="players-crude-toggle">Crudeness <span class="crude-hint">blood, farts &amp; toilet humour · off for kid-friendly games</span></label>
+        <label for="players-crude-toggle">Crudeness</label>
         <input type="checkbox" id="players-crude-toggle" checked />
       </div>
       <div class="modal-actions">
         <button id="btn-add-player" class="btn-modal-add">+ Add Player</button>
         <button id="btn-players-done" class="btn-modal-play">Let's Bowl!</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Full Scorecard Review (opened by tapping the top scorecard) -->
+  <div id="score-review-modal" class="modal-backdrop hidden">
+    <div class="wood-modal score-review-card">
+      <div class="modal-header">
+        <h2>Scorecard</h2>
+        <button id="btn-close-score-review" class="icon-btn" title="Close">&times;</button>
+      </div>
+      <div id="score-review-list" class="score-review-list"></div>
     </div>
   </div>
 
@@ -347,7 +358,7 @@
     <div id="settings-popover" class="settings-popover hidden">
       <div class="settings-title">Settings</div>
       <div class="toggle-row">
-        <label for="setting-crude-toggle" title="Cartoon blood, elf farts and toilet humour. Turn off for family-friendly bowling.">Crudeness</label>
+        <label for="setting-crude-toggle">Crudeness</label>
         <input type="checkbox" id="setting-crude-toggle" checked />
       </div>
       <div class="toggle-row" style="margin-top: 8px;">

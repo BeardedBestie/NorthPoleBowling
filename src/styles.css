@@ -391,6 +391,8 @@ body.splash-active #splash-overlay {
 /* 10-Frame North Pole Wooden & Snow-Trimmed Bowling Scorecard */
 .bowling-scorecard {
   position: relative;
+  pointer-events: auto;
+  cursor: pointer;
   display: flex;
   align-items: stretch;
   background:
@@ -1479,7 +1481,18 @@ html, body {
     top: 8px;
     left: 50%;
     transform: translateX(-50%);
-    max-width: calc(100vw - 76px);
+    max-width: calc(100vw - 16px);
+  }
+
+  /* The scorecard takes the full width; the trophy and settings buttons drop below it */
+  #settings-wrap {
+    top: calc(var(--hud-bottom, 66px) + 8px);
+    right: 10px;
+  }
+
+  .settings-cog-btn {
+    width: 38px;
+    height: 38px;
   }
 
   .brand-badge {
@@ -1512,7 +1525,7 @@ html, body {
   #minimap-frame {
     width: 118px;
     height: 132px;
-    top: 66px;
+    top: calc(var(--hud-bottom, 66px) + 54px);
     right: 10px;
   }
 
@@ -1577,6 +1590,23 @@ html, body {
 @media (max-width: 540px) {
   #minimap-frame {
     display: none;
+  }
+
+  /* A long name must not squeeze the frames: the full name is in the tap-to-open scorecard */
+  .player-ribbon {
+    min-width: 0;
+    max-width: 30vw;
+    padding: 5px 8px 4px;
+  }
+
+  #active-player-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .total-box {
+    min-width: 50px;
+    padding: 6px 6px 4px;
   }
 
   .brand-badge {
@@ -1947,13 +1977,6 @@ html, body {
 
 .players-crude-row {
   margin: 10px 0 2px;
-}
-
-.crude-hint {
-  display: block;
-  font-size: 0.7rem;
-  opacity: 0.7;
-  margin-top: 2px;
 }
 
 .online-bumper-row input[type="checkbox"]:disabled,
@@ -2327,5 +2350,106 @@ html, body {
 
   .lb-stats {
     display: none;
+  }
+}
+
+/* =========================================================================
+   FULL SCORECARD REVIEW (tap the top scorecard)
+   ========================================================================= */
+.bowling-scorecard:focus-visible {
+  outline: 3px solid #ffd166;
+  outline-offset: 2px;
+}
+
+.score-review-card {
+  width: min(760px, 96vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.score-review-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.score-review-player {
+  border: 2px solid rgba(230, 184, 86, 0.45);
+  border-radius: 12px;
+  background: rgba(24, 11, 3, 0.4);
+  overflow: hidden;
+}
+
+.score-review-player.is-turn {
+  border-color: #ffd166;
+  box-shadow: 0 0 14px rgba(255, 209, 102, 0.35);
+}
+
+.score-review-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  background: linear-gradient(180deg, #1c6b3c 0%, #124a29 100%);
+  color: #fff6dc;
+  font-weight: 700;
+}
+
+.score-review-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.score-review-total {
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+  color: #ffe066;
+}
+
+.score-review-frames {
+  display: grid;
+  grid-template-columns: repeat(9, 1fr) 1.4fr;
+}
+
+.score-review-frames .frame-cell,
+.score-review-frames .frame-cell.frame-10 {
+  width: auto;
+  min-width: 0;
+}
+
+.score-review-frames .frame-num {
+  font-size: 0.8rem;
+  padding: 3px 0;
+}
+
+.score-review-frames .frame-rolls {
+  height: 32px;
+}
+
+.score-review-frames .roll-box {
+  font-size: 1.15rem;
+  line-height: 32px;
+}
+
+.score-review-frames .frame-score {
+  height: 38px;
+  line-height: 38px;
+  font-size: 1.3rem;
+}
+
+@media (max-width: 540px) {
+  /* Two rows of five so each frame stays big enough to read on a phone */
+  .score-review-frames {
+    grid-template-columns: repeat(5, 1fr);
+  }
+
+  .score-review-frames .frame-cell {
+    border-bottom: 1px solid rgba(255, 214, 128, 0.24);
   }
 }
