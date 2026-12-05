@@ -88,6 +88,9 @@ const btnGameoverAgain = document.getElementById('btn-gameover-again');
 const btnGameoverPlayers = document.getElementById('btn-gameover-players');
 
 const creditsModal = document.getElementById('credits-modal');
+const scoreReviewModal = document.getElementById('score-review-modal');
+const scoreReviewList = document.getElementById('score-review-list');
+const bowlingScorecardEl = document.getElementById('bowling-scorecard');
 const btnSettingsCredits = document.getElementById('btn-settings-credits');
 const btnCloseCredits = document.getElementById('btn-close-credits');
 const btnCreditsOk = document.getElementById('btn-credits-ok');
@@ -470,7 +473,8 @@ function anyModalOpen() {
     playersModal,
     resetModal,
     gameoverModal,
-    creditsModal
+    creditsModal,
+    scoreReviewModal
   ].some((el) => el && !el.classList.contains('hidden'));
 }
 
@@ -1125,6 +1129,95 @@ function markUserActivity() {
   idleSeconds = 0;
 }
 
+function buildFrameCell(f, idx, scorecard) {
+  const cell = document.createElement('div');
+  cell.className = 'frame-cell' + (idx === 9 ? ' frame-10' : '') + (idx === scorecard.frameIndex && !scorecard.gameOver ? ' active-frame' : '');
+
+  const num = document.createElement('div');
+  num.className = 'frame-num';
+  num.textContent = String(idx + 1);
+  cell.appendChild(num);
+
+  const rollsRow = document.createElement('div');
+  rollsRow.className = 'frame-rolls';
+  f.symbols.forEach((sym) => {
+    const rb = document.createElement('div');
+    rb.className = 'roll-box';
+    if (sym === 'X') rb.classList.add('strike');
+    else if (sym === '/') rb.classList.add('spare');
+    else if (sym === '-') rb.classList.add('gutter');
+    rb.textContent = sym;
+    rollsRow.appendChild(rb);
+  });
+  cell.appendChild(rollsRow);
+
+  const scoreRow = document.createElement('div');
+  scoreRow.className = 'frame-score';
+  scoreRow.textContent = f.score !== null ? String(f.score) : '';
+  cell.appendChild(scoreRow);
+  return cell;
+}
+
+/**
+ * On narrow screens the scorecard only fits a few frames. Keeps the frame being bowled at the right
+ * edge with the two frames before it in view; earlier frames scroll off to the left.
+ */
+function scrollFramesToCurrent(scorecard) {
+  if (framesGrid.scrollWidth <= framesGrid.clientWidth) return;
+  const currentIdx = Math.min(9, scorecard.frameIndex);
+  const current = framesGrid.children[currentIdx];
+  if (!current) return;
+  const right = current.offsetLeft + current.offsetWidth;
+  const first = framesGrid.children[Math.max(0, currentIdx - 2)];
+  // Never scroll past the start of the frame two back, even when the window is too narrow for three
+  const left = Math.min(Math.max(0, right - framesGrid.clientWidth), first.offsetLeft);
+  // Instant: the grid is rebuilt on every render, and a smooth scroll would restart from frame 1 each time
+  framesGrid.scrollTo({ left, behavior: 'instant' });
+}
+
+/** The enlarged scorecard: every bowler's ten frames at a readable size. */
+function renderScoreReview() {
+  scoreReviewList.innerHTML = '';
+  const online = isOnlineMode();
+  players.forEach((p, i) => {
+    const block = document.createElement('div');
+    block.className = 'score-review-player' + (i === activePlayerIdx && players.length > 1 ? ' is-turn' : '');
+
+    const head = document.createElement('div');
+    head.className = 'score-review-head';
+    const name = document.createElement('span');
+    name.className = 'score-review-name';
+    name.textContent = online && p.id === mpClient.playerId ? `${p.name} (You)` : p.name;
+    const total = document.createElement('span');
+    total.className = 'score-review-total';
+    total.textContent = String(p.scorecard.getTotalScore());
+    head.append(name, total);
+    block.appendChild(head);
+
+    const grid = document.createElement('div');
+    grid.className = 'score-review-frames';
+    p.scorecard.getFrames().forEach((f, idx) => grid.appendChild(buildFrameCell(f, idx, p.scorecard)));
+    block.appendChild(grid);
+    scoreReviewList.appendChild(block);
+  });
+}
+
+function openScoreReview() {
+  renderScoreReview();
+  scoreReviewModal.classList.remove('hidden');
+}
+
+/** On phones the trophy and settings buttons sit under the scorecard block instead of beside it. */
+function trackHudBottom() {
+  const hudTop = document.getElementById('hud-top');
+  const update = () => {
+    document.documentElement.style.setProperty('--hud-bottom', `${Math.round(hudTop.getBoundingClientRect().bottom)}px`);
+  };
+  new ResizeObserver(update).observe(hudTop);
+  window.addEventListener('resize', update);
+  update();
+}
+
 // Render 10-Frame Traditional Bowling Scorecard & Multiplayer Tabs
 function renderScorecard() {
   const player = getDisplayedPlayer();
@@ -1138,48 +1231,12 @@ function renderScorecard() {
   }
   framesGrid.innerHTML = '';
 
-  frames.forEach((f, idx) => {
-    const cell = document.createElement('div');
-    cell.className = 'frame-cell' + (idx === 9 ? ' frame-10' : '') + (idx === scorecard.frameIndex && !scorecard.gameOver ? ' active-frame' : '');
-
-    const num = document.createElement('div');
-    num.className = 'frame-num';
-    num.textContent = String(idx + 1);
-    cell.appendChild(num);
-
-    const rollsRow = document.createElement('div');
-    rollsRow.className = 'frame-rolls';
-    f.symbols.forEach((sym) => {
-      const rb = document.createElement('div');
-      rb.className = 'roll-box';
-      if (sym === 'X') rb.classList.add('strike');
-      else if (sym === '/') rb.classList.add('spare');
-      else if (sym === '-') rb.classList.add('gutter');
-      rb.textContent = sym;
-      rollsRow.appendChild(rb);
-    });
-    cell.appendChild(rollsRow);
-
-    const scoreRow = document.createElement('div');
-    scoreRow.className = 'frame-score';
-    scoreRow.textContent = f.score !== null ? String(f.score) : '';
-    cell.appendChild(scoreRow);
-
-    framesGrid.appendChild(cell);
-  });
+  frames.forEach((f, idx) => framesGrid.appendChild(buildFrameCell(f, idx, scorecard)));
 
   scoreTotalEl.textContent = String(scorecard.getTotalScore());
 
-  // On narrow mobile screens, automatically advance/scroll frames right so the active frame
-  // (and late frames 7-10) stay cleanly in view while earlier left frames scroll off!
-  if (framesGrid.scrollWidth > framesGrid.clientWidth) {
-    const activeCell = framesGrid.children[Math.min(9, scorecard.frameIndex)];
-    if (activeCell) {
-      const targetRight = activeCell.offsetLeft + activeCell.offsetWidth + 16;
-      const desiredScroll = Math.max(0, targetRight - framesGrid.clientWidth);
-      framesGrid.scrollLeft = desiredScroll;
-    }
-  }
+  scrollFramesToCurrent(scorecard);
+  if (!scoreReviewModal.classList.contains('hidden')) renderScoreReview();
 
   // Render multiplayer tabs when 2+ players are in the game
   if (playerTabsEl) {
@@ -1674,7 +1731,7 @@ async function init() {
 
     loadingOverlay.classList.add('hidden');
     // Dev-only handle for driving the game from the browser console
-    if (import.meta.env.DEV) window.__npb = { bowling, audio, elfManager, worldProps, celebration, camera, controls };
+    if (import.meta.env.DEV) window.__npb = { bowling, audio, elfManager, worldProps, celebration, camera, controls, players, renderScorecard };
     showStatus('10-Pin North Pole Bowling ready! Press SPACE to aim & throw!');
     handleInitialOnlineRouting();
   } catch (err) {
@@ -1951,6 +2008,28 @@ function wireUI() {
   });
 
   // Credits Modal from Settings
+  // Tap or click the scorecard to review the whole game at a readable size
+  const closeScoreReview = () => scoreReviewModal.classList.add('hidden');
+  bowlingScorecardEl.addEventListener('click', () => {
+    markUserActivity();
+    openScoreReview();
+  });
+  bowlingScorecardEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      openScoreReview();
+    }
+  });
+  document.getElementById('btn-close-score-review').addEventListener('click', closeScoreReview);
+  scoreReviewModal.addEventListener('click', (e) => {
+    if (e.target === scoreReviewModal) closeScoreReview();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeScoreReview();
+  });
+  trackHudBottom();
+
   const closeCreditsModal = () => creditsModal.classList.add('hidden');
   btnSettingsCredits.addEventListener('click', () => {
     markUserActivity();
