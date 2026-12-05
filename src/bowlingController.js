@@ -143,6 +143,8 @@ function stepBallOnSnow(mesh, vel, dt) {
   return speed;
 }
 
+const _gutterRollAxis = new THREE.Vector3(1, 0, 0);
+
 export class BowlingController {
   constructor(scene, elfManager, callbacks = {}) {
     this.scene = scene;
@@ -215,6 +217,8 @@ export class BowlingController {
     this.vel = new THREE.Vector3();
     this.bumpersActive = false;
     this.inGutter = false;
+    this.gutterTime = 0;
+    this.gutterRolling = false;
     this.jumpedGutter = false;
     this.targetBuildingSide = null;
     this.smashedBuildingThisThrow = false;
@@ -332,11 +336,31 @@ export class BowlingController {
     old.dispose();
   }
 
+  /** Carries an already-scored gutterball on down the gutter and into the pit. */
+  stepGutterBall(dt) {
+    this.vel.multiplyScalar(Math.pow(0.95, dt));
+    this.ball.position.z += this.vel.z * dt;
+    const speed = Math.abs(this.vel.z);
+    this.ball.rotateOnWorldAxis(_gutterRollAxis, (this.vel.z * dt) / BALL_RADIUS);
+    if (this.ball.position.z < LANE_END_Z - 0.25) {
+      this.vel.y -= 18 * dt;
+      this.ball.position.y += this.vel.y * dt;
+    } else {
+      this.ball.position.y = THREE.MathUtils.lerp(this.ball.position.y, BALL_RADIUS - 0.11, 0.25);
+    }
+    if (this.ball.position.z < LANE_END_Z - 1.8 || this.ball.position.y < -1.8 || speed < 0.5) {
+      this.ball.visible = false;
+      this.gutterRolling = false;
+    }
+  }
+
   resetBall() {
     if (this.smashedBuildingThisThrow && this.ball.visible) this.leaveBallInSnow();
     else if (this.phase !== 'aim' && this.phase !== 'power') this.randomizeBallLook();
     this.phase = 'aim';
     this.inGutter = false;
+    this.gutterTime = 0;
+    this.gutterRolling = false;
     this.jumpedGutter = false;
     this.targetBuildingSide = null;
     this.smashedBuildingThisThrow = false;
@@ -389,6 +413,8 @@ export class BowlingController {
     this.aimGroup.visible = false;
     this.hitElvesThisThrow.clear();
     this.inGutter = false;
+    this.gutterTime = 0;
+    this.gutterRolling = false;
     this.jumpedGutter = false;
     this.targetBuildingSide = null;
     this.smashedBuildingThisThrow = false;
@@ -458,6 +484,8 @@ export class BowlingController {
     if (this.phase === 'waiting' && this.smashedBuildingThisThrow && this.ball.visible) {
       stepBallOnSnow(this.ball, this.vel, dt);
     }
+    // A gutterball finishes its run down the gutter while the elves are already reacting
+    if (this.phase === 'waiting' && this.gutterRolling) this.stepGutterBall(dt);
 
     if (this.remoteControlled && (this.phase === 'aim' || this.phase === 'power')) {
       const lerpFactor = Math.min(1, dt * 16);
@@ -625,6 +653,18 @@ export class BowlingController {
         this.ball.position.y += this.vel.y * dt;
       }
 
+      // A ball in the gutter cannot touch an elf any more, so the throw is decided the moment it drops in.
+      // Score it right away and let the elves react while the ball is still rolling down the gutter.
+      if (this.inGutter && !this.jumpedGutter) {
+        this.gutterTime += dt;
+        if (this.gutterTime > 0.3 && this.elfManager.getStandingCount() === this.standingBeforeThrow) {
+          this.phase = 'settling';
+          this.settleTimer = 0.1;
+          this.gutterRolling = true;
+          return;
+        }
+      }
+
       // End of throw check
       if (
         this.smashedBuildingThisThrow ||
@@ -642,12 +682,13 @@ export class BowlingController {
 
     if (this.phase === 'settling') {
       // Keep rolling & bouncing the ball with physics if still visible (e.g. after smashing a building!)
-      if (this.ball.visible) stepBallOnSnow(this.ball, this.vel, dt);
+      if (this.gutterRolling) this.stepGutterBall(dt);
+      else if (this.ball.visible) stepBallOnSnow(this.ball, this.vel, dt);
 
       this.settleTimer -= dt;
       if (this.settleTimer <= 0) {
         this.phase = 'waiting';
-        if (!this.smashedBuildingThisThrow) this.ball.visible = false;
+        if (!this.smashedBuildingThisThrow && !this.gutterRolling) this.ball.visible = false;
         const standingNow = this.elfManager.getStandingCount();
         const pinsKnocked = Math.max(0, this.standingBeforeThrow - standingNow);
         this.onThrowSettled({

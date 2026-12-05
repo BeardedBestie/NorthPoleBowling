@@ -393,6 +393,10 @@ export class ElfPinManager {
       clampWhenFinished: false
     });
     elf.waveRemaining = act ? act.getClip().duration - 0.25 : 4.5;
+    // Not on the title screen, where the elves wave in the background
+    if (this.audio && !document.body.classList.contains('splash-active')) {
+      this.audio.play('miss-laugh-single', { volume: 0.6 });
+    }
     this.onStatus(`Elf #${elf.index + 1} waves hello!`);
     return true;
   }
