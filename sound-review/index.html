@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>North Pole Bowling Sound Review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: a single scannable column of audition rows, a sticky tally bar on top. */
+:root {
+  --bg: #eef3f4;          /* packed snow */
+  --surface: #ffffff;
+  --ink: #14282b;         /* spruce shadow */
+  --muted: #5b7175;
+  --line: #d3dfe1;
+  --accent: #b3243a;      /* cranberry */
+  --accent-ink: #ffffff;
+  --good: #1f7a55;
+  --warn: #9a6200;
+  --field: #f6f9f9;
+  --font-display: "Bricolage Grotesque", "Avenir Next", "Segoe UI", sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1b1e; --surface: #16282c; --ink: #e6f0f1; --muted: #93aaae; --line: #2a4247;
+    --accent: #ef5d72; --accent-ink: #1a0509; --good: #5fd0a0; --warn: #e6b450; --field: #102023;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1b1e; --surface: #16282c; --ink: #e6f0f1; --muted: #93aaae; --line: #2a4247;
+  --accent: #ef5d72; --accent-ink: #1a0509; --good: #5fd0a0; --warn: #e6b450; --field: #102023;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 400 15px/1.5 var(--font-body);
+}
+.wrap { max-width: 920px; margin: 0 auto; padding: 28px 16px 80px; display: flex; flex-direction: column; gap: 18px; }
+header h1 { font: 700 30px/1.1 var(--font-display); margin: 0 0 6px; text-wrap: balance; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--muted); max-width: 65ch; }
+
+.bar {
+  position: sticky; top: 0; z-index: 5;
+  background: var(--bg); border-bottom: 1px solid var(--line);
+  padding: 10px 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+}
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  font: 500 13px/1 var(--font-body); color: var(--ink);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 999px;
+  padding: 8px 12px; cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.chip b { font-weight: 600; margin-left: 4px; opacity: .75; }
+.tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.status { font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.status[data-state="saved"]::before { background: var(--good); }
+.status[data-state="saving"]::before { background: var(--warn); }
+.status[data-state="local"]::before { background: var(--warn); }
+.btn {
+  font: 500 13px/1 var(--font-body); color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; cursor: pointer;
+}
+.btn:hover, .chip:hover { border-color: var(--muted); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.list { display: flex; flex-direction: column; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.row {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px; display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 12px 14px; align-items: start;
+}
+.row.playing { border-color: var(--accent); }
+.play {
+  width: 48px; height: 48px; border-radius: 50%; border: 0; cursor: pointer;
+  background: var(--accent); color: var(--accent-ink); display: grid; place-items: center;
+}
+.play svg { width: 18px; height: 18px; fill: currentColor; }
+.play .i-stop { display: none; }
+.row.playing .play .i-play { display: none; }
+.row.playing .play .i-stop { display: block; }
+.meta { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.title { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.num { font: 500 12px/1 var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.name { font: 600 16px/1.25 var(--font-display); overflow-wrap: anywhere; }
+.file { font: 400 12px/1.4 var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
+.facts { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hint { font-size: 13px; color: var(--ink); }
+.badge { font: 600 11px/1 var(--font-body); color: var(--accent-ink); background: var(--good); border-radius: 999px; padding: 4px 8px; align-self: center; }
+.row.playing .prog { cursor: pointer; }
+.prog { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.prog i { display: block; height: 100%; width: 0; background: var(--accent); }
+.trash {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 500 13px/1 var(--font-body); color: var(--muted); background: transparent;
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; cursor: pointer;
+}
+.trash svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.trash:hover { color: var(--accent); border-color: var(--accent); }
+.fields { grid-column: 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 10px; }
+.fields label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); min-width: 0; }
+.fields input, .fields textarea {
+  font: 400 14px/1.4 var(--font-body); color: var(--ink); background: var(--field);
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; width: 100%; resize: vertical;
+}
+.fields textarea { min-height: 40px; }
+.row.trashed { background: transparent; border-style: dashed; }
+.row.trashed .fields { display: none; }
+.row.trashed .name, .row.trashed .file { text-decoration: line-through; color: var(--muted); }
+.row.trashed .play { background: var(--line); color: var(--ink); }
+.empty { color: var(--muted); padding: 24px 0; text-align: center; }
+.export { display: none; flex-direction: column; gap: 8px; }
+.export.open { display: flex; }
+.export textarea { width: 100%; min-height: 180px; font: 400 12px/1.5 var(--font-mono); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+@media (max-width: 560px) {
+  .row { grid-template-columns: 48px minmax(0, 1fr); }
+  .trash { grid-column: 1 / -1; justify-self: start; order: 3; }
+  .fields { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: no-preference) { .prog i { transition: width 60ms linear; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>North Pole Bowling Sound Review</h1>
+    <p>Listen to each clip from the <code>/sounds/</code> folder, say what it should be in the game and how to use it, and exclude the ones you won't use. Your notes save as you type. While a clip plays, click its progress bar to jump ahead.</p>
+  </header>
+
+  <div class="bar">
+    <div class="chips" id="chips" role="group" aria-label="Filter sounds"></div>
+    <div class="tools">
+      <span class="status" id="status" data-state="loading" role="status">Loading saved notes…</span>
+      <button class="btn" id="copy" type="button">Copy all feedback</button>
+    </div>
+  </div>
+
+  <div class="export" id="export">
+    <label for="export-text" class="facts">Copying was blocked. Select this text and copy it yourself.</label>
+    <textarea id="export-text" readonly></textarea>
+  </div>
+
+  <ol class="list" id="list"></ol>
+  <p class="empty" id="empty" hidden>No sounds match this filter.</p>
+</div>
+
+<script>
+const SOUNDS = [{"id": "s01", "file": "a_disgruntled_christ_#2-1796503810134.mp3", "label": "A disgruntled christ\u2026 take 2", "dur": 1.36, "bytes": 34029}, {"id": "s02", "file": "a_disgruntled_startl_#2-1796503810130.mp3", "label": "A disgruntled startl\u2026 take 2", "dur": 1.36, "bytes": 34029}, {"id": "s03", "file": "a_disgruntled_startl_#3-1796503810133.mp3", "label": "A disgruntled startl\u2026 take 3", "dur": 1.36, "bytes": 34029}, {"id": "s04", "file": "a_group_of_christmas_#3-1796503810137.mp3", "label": "A group of christmas\u2026 take 3", "dur": 1.36, "bytes": 34029}, {"id": "s05", "file": "a_group_of_disgruntl_#3-1796503810135.mp3", "label": "A group of disgruntl\u2026 take 3", "dur": 1.36, "bytes": 34029}, {"id": "s06", "file": "a_group_of_disgruntl_#4-1796503810136.mp3", "label": "A group of disgruntl\u2026 take 4", "dur": 1.36, "bytes": 34029}, {"id": "s07", "file": "antique_glass_vase_b_#1-1796503810140.mp3", "label": "Antique glass vase b\u2026 take 1", "dur": 1.6, "bytes": 39789}, {"id": "s08", "file": "antique_glass_vase_b_#2-1796503810141.mp3", "label": "Antique glass vase b\u2026 take 2", "dur": 1.6, "bytes": 39789}, {"id": "s09", "file": "antique_glass_vase_b_#3-1796503810142.mp3", "label": "Antique glass vase b\u2026 take 3", "dur": 1.6, "bytes": 39789}, {"id": "s10", "file": "antique_glass_vase_b_#4-1796503810142.mp3", "label": "Antique glass vase b\u2026 take 4", "dur": 1.6, "bytes": 39789}, {"id": "s11", "file": "Bowling_ball_rolling_#2-1796503814129.mp3", "label": "Bowling ball rolling\u2026 take 2", "dur": 4.8, "bytes": 116397}, {"id": "s12", "file": "Bowling_ball_rolling_#3-1796503814129.mp3", "label": "Bowling ball rolling\u2026 take 3", "dur": 4.8, "bytes": 116397}, {"id": "s13", "file": "Bowling_ball_rolling_#4-1796503814129.mp3", "label": "Bowling ball rolling\u2026 take 4", "dur": 4.8, "bytes": 116397}, {"id": "s14", "file": "building_being_destr_#3-1796503814123.mp3", "label": "Building being destr\u2026 take 3", "dur": 2.4, "bytes": 58797}, {"id": "s15", "file": "building_being_destr_#3-1796503814124.mp3", "label": "Building being destr\u2026 take 3", "dur": 1.68, "bytes": 41517}, {"id": "s16", "file": "elves-exploded.mp3", "label": "Elves exploded", "dur": 1.97, "bytes": 49005}, {"id": "s17", "file": "giant_gross_cloud_wo_#4-1796503814124.mp3", "label": "Giant gross cloud wo\u2026 take 4", "dur": 4.0, "bytes": 97389}, {"id": "s18", "file": "group_of_christmas_e_#2-1796503814125.mp3", "label": "Group of christmas e\u2026 take 2", "dur": 4.0, "bytes": 97389}, {"id": "s19", "file": "group_of_elves_comic_#4-1796503814129.mp3", "label": "Group of elves comic\u2026 take 4", "dur": 1.28, "bytes": 32301}, {"id": "s20", "file": "group_of_high_pitche_#1-1796503810137.mp3", "label": "Group of high pitche\u2026 take 1", "dur": 4.0, "bytes": 97389}, {"id": "s21", "file": "group_of_high_pitche_#1-1796503814122.mp3", "label": "Group of high pitche\u2026 take 1", "dur": 1.28, "bytes": 32301}, {"id": "s22", "file": "group_of_high_pitche_#2-1796503810138.mp3", "label": "Group of high pitche\u2026 take 2", "dur": 4.0, "bytes": 97389}, {"id": "s23", "file": "group_of_high_pitche_#2-1796503814123.mp3", "label": "Group of high pitche\u2026 take 2", "dur": 1.28, "bytes": 32301}, {"id": "s24", "file": "Group_of_high_pitche_#2-1796503814126.mp3", "label": "Group of high pitche\u2026 take 2", "dur": 1.2, "bytes": 29997}, {"id": "s25", "file": "Group_of_high_pitche_#3-1796503814126.mp3", "label": "Group of high pitche\u2026 take 3", "dur": 1.2, "bytes": 29997}, {"id": "s26", "file": "group_of_high_pitche_#4-1796503810146.mp3", "label": "Group of high pitche\u2026 take 4", "dur": 1.28, "bytes": 32301}, {"id": "s27", "file": "Group_of_high_pitche_#4-1796503814127 (1).mp3", "label": "Group of high pitche\u2026 take 4 (1)", "dur": 1.2, "bytes": 29997}, {"id": "s28", "file": "Group_of_high_pitche_#4-1796503814127 (2).mp3", "label": "Group of high pitche\u2026 take 4 (2)", "dur": 1.2, "bytes": 29997}, {"id": "s29", "file": "Group_of_high_pitche_#4-1796503814127.mp3", "label": "Group of high pitche\u2026 take 4", "dur": 1.48, "bytes": 36909}, {"id": "s30", "file": "group_of_old_elves_c_#3-1796503814128.mp3", "label": "Group of old elves c\u2026 take 3", "dur": 1.28, "bytes": 32301}, {"id": "s31", "file": "high_pitched_Christm_#1-1796503814126.mp3", "label": "High pitched Christm\u2026 take 1", "dur": 1.2, "bytes": 29997}, {"id": "s32", "file": "High_pitched_Christm_#4-1796503814128.mp3", "label": "High pitched Christm\u2026 take 4", "dur": 1.48, "bytes": 36909}, {"id": "s33", "file": "instrumental_christm_#4-1796503810139.mp3", "label": "Instrumental christm\u2026 take 4", "dur": 5.16, "bytes": 125037}, {"id": "s34", "file": "instrumental_funk_da_#1-1796503810138.mp3", "label": "Instrumental funk da\u2026 take 1", "dur": 6.0, "bytes": 145197}, {"id": "s35", "file": "instrumental_funk_da_#3-1796503810139.mp3", "label": "Instrumental funk da\u2026 take 3", "dur": 6.0, "bytes": 145197}, {"id": "s36", "file": "simultaneous_group_o_#1-1796503814125.mp3", "label": "Simultaneous group o\u2026 take 1", "dur": 6.0, "bytes": 145197}, {"id": "s37", "file": "statue_breaking_and__#1-1796503810143.mp3", "label": "Statue breaking and\u2026 take 1", "dur": 1.6, "bytes": 39789}, {"id": "s38", "file": "statue_breaking_and__#2-1796503810143.mp3", "label": "Statue breaking and\u2026 take 2", "dur": 1.6, "bytes": 39789}, {"id": "s39", "file": "statue_breaking_and__#3-1796503810144.mp3", "label": "Statue breaking and\u2026 take 3", "dur": 1.6, "bytes": 39789}, {"id": "s40", "file": "statue_breaking_and__#4-1796503810145.mp3", "label": "Statue breaking and\u2026 take 4", "dur": 1.6, "bytes": 39789}, {"id": "s41", "file": "Elf Bowling Shuffle.mp3", "label": "Elf Bowling Shuffle", "dur": 239.96, "bytes": 5932623}, {"id": "s42", "file": "Crooked Lane Shuffle.mp3", "label": "Crooked Lane Shuffle", "dur": 239.56, "bytes": 5699166}, {"id": "s43", "file": "Crooked Elf Shuffle.mp3", "label": "Crooked Elf Shuffle", "dur": 146.76, "bytes": 3482879}, {"id": "s44", "file": "bowling_ball_rolling_#4-1796505189277.mp3", "label": "Bowling ball rolling\u2026 take 4", "dur": 8.0, "bytes": 193581}, {"id": "s45", "file": "bowling_ball_rolling_#1-1796505189275.mp3", "label": "Bowling ball rolling\u2026 take 1", "dur": 8.0, "bytes": 193581}, {"id": "s46", "file": "bowling_ball_rolling_#3-1796505256353.mp3", "label": "Bowling ball rolling\u2026 take 3", "dur": 2.08, "bytes": 51309}, {"id": "s47", "file": "high_pitched_old_elf_#3-1796505384487.mp3", "label": "High pitched old elf\u2026 take 3", "dur": 2.0, "bytes": 49581}, {"id": "s48", "file": "high_pitched_old_man_#2-1796505445755.mp3", "label": "High pitched old man\u2026 take 2", "dur": 0.6065, "bytes": 16173}, {"id": "s49", "file": "high_pitched_elf_get_#2-1796505468732.mp3", "label": "High pitched elf get\u2026 take 2", "dur": 0.6065, "bytes": 16173}, {"id": "s50", "file": "group_of_high_pitche_#4-1796505757736.mp3", "label": "Group of high pitche\u2026 take 4", "dur": 4.08, "bytes": 99117}, {"id": "s51", "file": "high_pitched_old_chr_#4-1796505794069.mp3", "label": "High pitched old chr\u2026 take 4", "dur": 4.08, "bytes": 99117}, {"id": "s52", "file": "generated/ui-click-v1.mp3", "label": "UI click, take 1", "dur": 0.097937, "bytes": 2551, "isNew": true, "hint": "Proposed: every button and menu tap"}, {"id": "s53", "file": "generated/ui-click-v2.mp3", "label": "UI click, take 2", "dur": 0.04644, "bytes": 1715, "isNew": true, "hint": "Proposed: every button and menu tap"}, {"id": "s54", "file": "generated/ui-click-v3.mp3", "label": "UI click, take 3", "dur": 0.128662, "bytes": 2969, "isNew": true, "hint": "Proposed: every button and menu tap"}, {"id": "s55", "file": "generated/ui-aim-lock-v1.mp3", "label": "UI aim lock, take 1", "dur": 0.210045, "bytes": 4641, "isNew": true, "hint": "Proposed: when the player locks their aim, before setting power"}, {"id": "s56", "file": "generated/ui-aim-lock-v2.mp3", "label": "UI aim lock, take 2", "dur": 0.35, "bytes": 6731, "isNew": true, "hint": "Proposed: when the player locks their aim, before setting power"}, {"id": "s57", "file": "generated/ui-aim-lock-v3.mp3", "label": "UI aim lock, take 3", "dur": 0.331565, "bytes": 6313, "isNew": true, "hint": "Proposed: when the player locks their aim, before setting power"}, {"id": "s58", "file": "generated/ui-turn-chime-v1.mp3", "label": "UI turn chime, take 1", "dur": 0.8, "bytes": 13836, "isNew": true, "hint": "Proposed: when it becomes your turn (pass-and-play and online)"}, {"id": "s59", "file": "generated/ui-turn-chime-v2.mp3", "label": "UI turn chime, take 2", "dur": 0.8, "bytes": 13836, "isNew": true, "hint": "Proposed: when it becomes your turn (pass-and-play and online)"}, {"id": "s60", "file": "generated/ui-turn-chime-v3.mp3", "label": "UI turn chime, take 3", "dur": 0.8, "bytes": 13836, "isNew": true, "hint": "Proposed: when it becomes your turn (pass-and-play and online)"}, {"id": "s61", "file": "generated/ball-release-v1.mp3", "label": "Ball release thud, take 1", "dur": 1.000023, "bytes": 17180, "isNew": true, "hint": "Proposed: the moment the ball is thrown, leading into the rolling clip"}, {"id": "s62", "file": "generated/ball-release-v2.mp3", "label": "Ball release thud, take 2", "dur": 1.000023, "bytes": 17180, "isNew": true, "hint": "Proposed: the moment the ball is thrown, leading into the rolling clip"}, {"id": "s63", "file": "generated/ball-release-v3.mp3", "label": "Ball release thud, take 3", "dur": 1.000023, "bytes": 17180, "isNew": true, "hint": "Proposed: the moment the ball is thrown, leading into the rolling clip"}, {"id": "s64", "file": "generated/ball-impact-v1.mp3", "label": "Ball hits elves, take 1", "dur": 1.480023, "bytes": 24703, "isNew": true, "hint": "Proposed: when the ball first crashes into the elves, as the rolling clip stops"}, {"id": "s65", "file": "generated/ball-impact-v2.mp3", "label": "Ball hits elves, take 2", "dur": 1.480023, "bytes": 24703, "isNew": true, "hint": "Proposed: when the ball first crashes into the elves, as the rolling clip stops"}, {"id": "s66", "file": "generated/ball-impact-v3.mp3", "label": "Ball hits elves, take 3", "dur": 1.480023, "bytes": 24703, "isNew": true, "hint": "Proposed: when the ball first crashes into the elves, as the rolling clip stops"}, {"id": "s67", "file": "generated/gutter-drop-v1.mp3", "label": "Gutter drop, take 1", "dur": 2.480023, "bytes": 40586, "isNew": true, "hint": "Proposed: when the ball falls into the gutter"}, {"id": "s68", "file": "generated/gutter-drop-v2.mp3", "label": "Gutter drop, take 2", "dur": 2.387098, "bytes": 39332, "isNew": true, "hint": "Proposed: when the ball falls into the gutter"}, {"id": "s69", "file": "generated/gutter-drop-v3.mp3", "label": "Gutter drop, take 3", "dur": 2.43542, "bytes": 40168, "isNew": true, "hint": "Proposed: when the ball falls into the gutter"}, {"id": "s70", "file": "generated/strike-jingle-v1.mp3", "label": "Strike jingle, take 1", "dur": 2.480023, "bytes": 40586, "isNew": true, "hint": "Proposed: on a strike"}, {"id": "s71", "file": "generated/strike-jingle-v2.mp3", "label": "Strike jingle, take 2", "dur": 2.480023, "bytes": 40586, "isNew": true, "hint": "Proposed: on a strike"}, {"id": "s72", "file": "generated/strike-jingle-v3.mp3", "label": "Strike jingle, take 3", "dur": 2.480023, "bytes": 40586, "isNew": true, "hint": "Proposed: on a strike"}, {"id": "s73", "file": "generated/spare-jingle-v1.mp3", "label": "Spare jingle, take 1", "dur": 1.480023, "bytes": 24703, "isNew": true, "hint": "Proposed: on a spare"}, {"id": "s74", "file": "generated/spare-jingle-v2.mp3", "label": "Spare jingle, take 2", "dur": 1.480023, "bytes": 24703, "isNew": true, "hint": "Proposed: on a spare"}, {"id": "s75", "file": "generated/spare-jingle-v3.mp3", "label": "Spare jingle, take 3", "dur": 1.480023, "bytes": 24703, "isNew": true, "hint": "Proposed: on a spare"}, {"id": "s76", "file": "generated/pinsetter-sweep-v1.mp3", "label": "Pinsetter sweep, take 1", "dur": 3.937075, "bytes": 63991, "isNew": true, "hint": "Proposed: while the sweeper bar clears fallen elves"}, {"id": "s77", "file": "generated/pinsetter-sweep-v2.mp3", "label": "Pinsetter sweep, take 2", "dur": 3.886939, "bytes": 63155, "isNew": true, "hint": "Proposed: while the sweeper bar clears fallen elves"}, {"id": "s78", "file": "generated/pinsetter-sweep-v3.mp3", "label": "Pinsetter sweep, take 3", "dur": 3.919433, "bytes": 63991, "isNew": true, "hint": "Proposed: while the sweeper bar clears fallen elves"}, {"id": "s79", "file": "generated/game-over-fanfare-v1.mp3", "label": "Game over fanfare, take 1", "dur": 4.000023, "bytes": 65245, "isNew": true, "hint": "Proposed: when the final scores appear"}, {"id": "s80", "file": "generated/game-over-fanfare-v2.mp3", "label": "Game over fanfare, take 2", "dur": 4.000023, "bytes": 65245, "isNew": true, "hint": "Proposed: when the final scores appear"}, {"id": "s81", "file": "generated/game-over-fanfare-v3.mp3", "label": "Game over fanfare, take 3", "dur": 4.000023, "bytes": 65245, "isNew": true, "hint": "Proposed: when the final scores appear"}];
+const BY_ID = {}; SOUNDS.forEach((s) => { BY_ID[s.id] = s; });
+const fmtDur = (d) => d >= 60 ? Math.floor(d / 60) + ":" + String(Math.round(d % 60)).padStart(2, "0") + " min" : d.toFixed(2) + " s";
+const fmtSize = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.round(b / 1024) + " KB";
+const LS_KEY = "npb-sound-review-v1";
+const $ = (id) => document.getElementById(id);
+
+// ---- state: one record per sound { use, notes, trashed } ----
+const state = {};
+const dirty = new Set();
+SOUNDS.forEach((s) => { state[s.id] = { use: "", notes: "", trashed: false }; });
+try {
+  const saved = JSON.parse(localStorage.getItem(LS_KEY) || "{}");
+  for (const id in saved.state || {}) if (state[id]) Object.assign(state[id], saved.state[id]);
+  (saved.dirty || []).forEach((id) => state[id] && dirty.add(id));
+} catch (e) {}
+function saveLocal() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify({ state, dirty: [...dirty] })); } catch (e) {}
+}
+
+let filter = "all";
+const hasFeedback = (id) => !!(state[id].use.trim() || state[id].notes.trim());
+const FILTERS = [
+  ["all", "All", () => true],
+  ["new", "Generated", (id) => !!BY_ID[id].isNew],
+  ["todo", "Needs feedback", (id) => !state[id].trashed && !hasFeedback(id)],
+  ["done", "Has feedback", (id) => !state[id].trashed && hasFeedback(id)],
+  ["trash", "Excluded", (id) => state[id].trashed],
+];
+
+// ---- status line ----
+let db = null, dbFailed = false;
+const pending = new Set();
+function setStatus() {
+  const el = $("status");
+  if (pending.size) { el.dataset.state = "saving"; el.textContent = "Saving…"; }
+  else if (db && !dbFailed && !dirty.size) { el.dataset.state = "saved"; el.textContent = "Saved. Claude can read these notes."; }
+  else if (db === null && !dbChecked) { el.dataset.state = "loading"; el.textContent = "Loading saved notes…"; }
+  else { el.dataset.state = "local"; el.textContent = "Saved in this browser only. Use Copy all feedback."; }
+}
+let dbChecked = false;
+
+// ---- remote save: one write at a time per sound, after a typing pause ----
+const timers = {}, writing = {}, again = {};
+function queueSave(id, delay) {
+  dirty.add(id); saveLocal();
+  if (!db) { setStatus(); return; }
+  pending.add(id); setStatus();
+  clearTimeout(timers[id]);
+  timers[id] = setTimeout(() => flush(id), delay);
+}
+async function flush(id) {
+  if (writing[id]) { again[id] = true; return; }
+  writing[id] = true;
+  const s = SOUNDS.find((x) => x.id === id);
+  const body = { file: s.file, use: state[id].use, notes: state[id].notes, trashed: state[id].trashed, updatedAt: new Date().toISOString() };
+  try {
+    await db.doc("sounds/" + id).set(body);
+    if (!again[id]) { dirty.delete(id); saveLocal(); }
+    dbFailed = false;
+  } catch (e) { dbFailed = true; }
+  writing[id] = false;
+  if (again[id]) { again[id] = false; return flush(id); }
+  pending.delete(id); setStatus();
+}
+
+// ---- audio: one shared player ----
+const audio = new Audio();
+let playingId = null, raf = 0;
+function stop() {
+  audio.pause(); cancelAnimationFrame(raf);
+  if (playingId) { const r = $("row-" + playingId); if (r) { r.classList.remove("playing"); r.querySelector(".prog i").style.width = "0"; r.querySelector(".play").setAttribute("aria-label", "Play"); } }
+  playingId = null;
+}
+function tick() {
+  const r = playingId && $("row-" + playingId);
+  if (r && audio.duration) r.querySelector(".prog i").style.width = (100 * audio.currentTime / audio.duration) + "%";
+  raf = requestAnimationFrame(tick);
+}
+function toggle(id) {
+  if (playingId === id) { stop(); return; }
+  stop();
+  const s = SOUNDS.find((x) => x.id === id);
+  audio.src = "audio/" + id + ".mp3"; audio.currentTime = 0;
+  playingId = id;
+  const r = $("row-" + id); r.classList.add("playing"); r.querySelector(".play").setAttribute("aria-label", "Stop");
+  audio.play().then(tick).catch(() => { stop(); });
+}
+audio.addEventListener("ended", stop);
+
+// ---- render ----
+function el(tag, attrs, kids) {
+  const n = document.createElement(tag);
+  for (const k in attrs || {}) { if (k === "text") n.textContent = attrs[k]; else if (k === "html") n.innerHTML = attrs[k]; else n.setAttribute(k, attrs[k]); }
+  (kids || []).forEach((c) => n.appendChild(c));
+  return n;
+}
+const ICON_PLAY = '<svg class="i-play" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.5v13l11-6.5z"/></svg><svg class="i-stop" viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="4.5" width="11" height="11" rx="1.5"/></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M8 5.5V3.8h4v1.7M5.5 5.5l.8 10.7h7.4l.8-10.7M8.5 8.5v5M11.5 8.5v5"/></svg>';
+
+function buildRow(s, i) {
+  const id = s.id;
+  const play = el("button", { class: "play", type: "button", "aria-label": "Play", html: ICON_PLAY });
+  play.addEventListener("click", () => toggle(id));
+
+  const meta = el("div", { class: "meta" }, [
+    el("div", { class: "title" }, [
+      el("span", { class: "num", text: String(i + 1).padStart(2, "0") }),
+      el("span", { class: "name", text: s.label }),
+    ].concat(s.isNew ? [el("span", { class: "badge", text: "Generated" })] : [])),
+    el("div", { class: "file", text: s.file }),
+  ].concat(s.hint ? [el("div", { class: "hint", text: s.hint })] : []).concat([
+    el("div", { class: "facts", text: fmtDur(s.dur) + " · " + fmtSize(s.bytes) }),
+    el("div", { class: "prog" }, [el("i")]),
+  ]));
+
+  const prog = meta.querySelector(".prog");
+  prog.addEventListener("click", (e) => {
+    if (playingId !== id || !audio.duration) return;
+    const box = prog.getBoundingClientRect();
+    audio.currentTime = audio.duration * Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
+  });
+  const trash = el("button", { class: "trash", type: "button", id: "trash-" + id });
+  trash.addEventListener("click", () => {
+    state[id].trashed = !state[id].trashed;
+    paintRow(id); paintChips(); applyFilter(); queueSave(id, 0);
+  });
+
+  const use = el("input", { type: "text", id: "use-" + id, placeholder: "e.g. pin strike, elf cheer, menu music", autocomplete: "off" });
+  const notes = el("textarea", { id: "notes-" + id, rows: "1", placeholder: "When it plays, volume, looping, trims, variations…" });
+  use.value = state[id].use; notes.value = state[id].notes;
+  use.addEventListener("input", () => { state[id].use = use.value; paintChips(); queueSave(id, 900); });
+  notes.addEventListener("input", () => { state[id].notes = notes.value; paintChips(); queueSave(id, 900); });
+  const fields = el("div", { class: "fields" }, [
+    el("label", { for: "use-" + id, text: "What it should be in the game" }, []),
+    el("label", { for: "notes-" + id, text: "How to use it" }, []),
+  ]);
+  fields.children[0].appendChild(use); fields.children[1].appendChild(notes);
+
+  const row = el("li", { class: "row", id: "row-" + id }, [play, meta, trash, fields]);
+  return row;
+}
+function paintRow(id) {
+  const r = $("row-" + id), t = $("trash-" + id), on = state[id].trashed;
+  r.classList.toggle("trashed", on);
+  t.innerHTML = on ? "Restore" : ICON_TRASH + "<span>Exclude</span>";
+  t.setAttribute("aria-label", on ? "Restore this sound" : "Exclude this sound");
+  const u = $("use-" + id), n = $("notes-" + id);
+  if (document.activeElement !== u && u.value !== state[id].use) u.value = state[id].use;
+  if (document.activeElement !== n && n.value !== state[id].notes) n.value = state[id].notes;
+}
+function paintChips() {
+  const box = $("chips");
+  if (!box.children.length) {
+    FILTERS.forEach(([key, label]) => {
+      const b = el("button", { class: "chip", type: "button", "data-key": key });
+      b.appendChild(document.createTextNode(label)); b.appendChild(el("b"));
+      b.addEventListener("click", () => { filter = key; paintChips(); applyFilter(); });
+      box.appendChild(b);
+    });
+  }
+  FILTERS.forEach(([key, , test], i) => {
+    const b = box.children[i];
+    b.setAttribute("aria-pressed", String(filter === key));
+    b.querySelector("b").textContent = SOUNDS.filter((s) => test(s.id)).length;
+  });
+}
+function applyFilter() {
+  const test = FILTERS.find((f) => f[0] === filter)[2];
+  let shown = 0;
+  SOUNDS.forEach((s) => { const ok = test(s.id); $("row-" + s.id).hidden = !ok; if (ok) shown++; });
+  $("empty").hidden = shown > 0;
+}
+
+const list = $("list");
+SOUNDS.forEach((s, i) => list.appendChild(buildRow(s, i)));
+SOUNDS.forEach((s) => paintRow(s.id));
+paintChips(); applyFilter();
+
+// ---- export ----
+function exportText() {
+  const lines = [];
+  SOUNDS.forEach((s, i) => {
+    const st = state[s.id];
+    lines.push((i + 1) + ". " + s.file);
+    if (st.trashed) lines.push("   EXCLUDED");
+    if (st.use.trim()) lines.push("   Use as: " + st.use.trim());
+    if (st.notes.trim()) lines.push("   How: " + st.notes.trim().replace(/\n/g, "\n        "));
+    if (!st.trashed && !hasFeedback(s.id)) lines.push("   (no feedback)");
+  });
+  return lines.join("\n");
+}
+$("copy").addEventListener("click", async () => {
+  const text = exportText(), btn = $("copy");
+  try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; setTimeout(() => { btn.textContent = "Copy all feedback"; }, 1600); }
+  catch (e) { $("export-text").value = text; $("export").classList.add("open"); $("export-text").select(); }
+});
+
+// ---- connect shared storage ----
+(async () => {
+  let handle = null;
+  try { handle = window.claude && window.claude.use ? await window.claude.use("db") : null; } catch (e) {}
+  if (handle) {
+    try {
+      const snap = await Promise.race([
+        handle.collection("sounds").get(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000)),
+      ]);
+      snap.docs.forEach((d) => {
+        const v = d.data() || {};
+        if (!state[d.id] || dirty.has(d.id)) return; // unsent local edits win
+        state[d.id] = { use: String(v.use || ""), notes: String(v.notes || ""), trashed: !!v.trashed };
+      });
+      db = handle;
+      saveLocal();
+      SOUNDS.forEach((s) => paintRow(s.id)); paintChips(); applyFilter();
+      [...dirty].forEach((id) => queueSave(id, 0));
+    } catch (e) { db = null; }
+  }
+  dbChecked = true; setStatus();
+})();
+</script>
+</body>
+</html>

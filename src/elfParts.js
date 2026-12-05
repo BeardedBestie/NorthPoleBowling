@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { LANE_END_Z, LANE_WIDTH } from './alleyScene.js';
 
+// Pin-carry tuning: which flying chunks may nudge a standing elf
+const PART_HIT_MIN_RADIUS = 0.11;
+const PART_HIT_MIN_SPEED = 2.4;
+const PART_HIT_MAX_HEIGHT = 1.15;
+const PART_HIT_MAX_LIFE = 0.9;
+
 function classifyBoneRegion(boneName) {
   const n = boneName.toLowerCase();
   if (n.includes('head') || n.includes('neck')) return 'head';
@@ -9,6 +15,103 @@ function classifyBoneRegion(boneName) {
   if (n.includes('leftupleg') || n.includes('leftleg') || n.includes('leftfoot') || n.includes('lefttoe')) return 'leftLeg';
   if (n.includes('rightupleg') || n.includes('rightleg') || n.includes('rightfoot') || n.includes('righttoe')) return 'rightLeg';
   return 'torso';
+}
+
+/**
+ * Finds the open rims of a part: the edges that belong to only one of its triangles, joined into loops.
+ * Each loop is where the part was cut from its neighbor (a neck, a shoulder, a boot top) and is what
+ * gets capped so the piece is solid instead of a hollow shell. Returns loops of vertex indices.
+ */
+function findOpenLoops(indices, vertToPosId) {
+  const edgeUse = new Map();
+  const key = (a, b) => (a < b ? `${a}_${b}` : `${b}_${a}`);
+  for (let i = 0; i < indices.length; i += 3) {
+    for (let e = 0; e < 3; e++) {
+      const k = key(vertToPosId[indices[i + e]], vertToPosId[indices[i + ((e + 1) % 3)]]);
+      edgeUse.set(k, (edgeUse.get(k) || 0) + 1);
+    }
+  }
+
+  // Rim edges keyed by the welded position they start from, in the triangle's winding order
+  const nextFrom = new Map();
+  for (let i = 0; i < indices.length; i += 3) {
+    for (let e = 0; e < 3; e++) {
+      const from = indices[i + e];
+      const to = indices[i + ((e + 1) % 3)];
+      if (edgeUse.get(key(vertToPosId[from], vertToPosId[to])) === 1) {
+        nextFrom.set(vertToPosId[from], { vertex: from, toPos: vertToPosId[to] });
+      }
+    }
+  }
+
+  const loops = [];
+  const visited = new Set();
+  for (const startPos of nextFrom.keys()) {
+    if (visited.has(startPos)) continue;
+    const loop = [];
+    let pos = startPos;
+    while (nextFrom.has(pos) && !visited.has(pos)) {
+      visited.add(pos);
+      const edge = nextFrom.get(pos);
+      loop.push(edge.vertex);
+      pos = edge.toPos;
+    }
+    // Only closed rims are capped
+    if (pos === startPos && loop.length >= 3) loops.push(loop);
+  }
+  return loops;
+}
+
+/** Mottled raw-meat reds for the inside of a piece when cartoon blood is on. */
+function createFleshTexture(seed) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  let s = seed * 9301 + 49297;
+  const rand = () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
+  const bases = ['#a3101f', '#8c0d1a', '#b51a2b'];
+  ctx.fillStyle = bases[seed % bases.length];
+  ctx.fillRect(0, 0, 128, 128);
+  const blotches = ['#d42a3c', '#6e0812', '#e0495a', '#990f20', '#c21f33', '#f08a94'];
+  for (let i = 0; i < 46; i++) {
+    ctx.globalAlpha = 0.25 + rand() * 0.45;
+    ctx.fillStyle = blotches[Math.floor(rand() * blotches.length)];
+    ctx.beginPath();
+    ctx.ellipse(rand() * 128, rand() * 128, 4 + rand() * 16, 3 + rand() * 10, rand() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** A peppermint pinwheel for the inside of a piece when cartoon blood is off. */
+function createPeppermintTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.fillStyle = '#d62839';
+  const wedges = 8;
+  for (let w = 0; w < wedges; w++) {
+    const a0 = (w / wedges) * Math.PI * 2;
+    const a1 = a0 + Math.PI / wedges;
+    // Curved wedges: the outer edge is swept round a little from the center
+    ctx.beginPath();
+    ctx.moveTo(64, 64);
+    ctx.quadraticCurveTo(64 + Math.cos(a0 + 0.5) * 50, 64 + Math.sin(a0 + 0.5) * 50, 64 + Math.cos(a0 + 0.9) * 96, 64 + Math.sin(a0 + 0.9) * 96);
+    ctx.lineTo(64 + Math.cos(a1 + 0.9) * 96, 64 + Math.sin(a1 + 0.9) * 96);
+    ctx.quadraticCurveTo(64 + Math.cos(a1 + 0.5) * 50, 64 + Math.sin(a1 + 0.5) * 50, 64, 64);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 /**
@@ -98,7 +201,7 @@ export function analyzeElfParts(skinnedMesh) {
   const islands = [];
   for (const [cid, arr] of islandMap.entries()) {
     if (arr.length >= 90) {
-      islands.push({ name: cid === largestCid ? 'body' : `island_${cid}`, indices: arr });
+      islands.push({ name: cid === largestCid ? 'body' : `island_${cid}`, indices: arr, capLoops: findOpenLoops(arr, vertToPosId) });
     }
   }
 
@@ -129,7 +232,7 @@ export function analyzeElfParts(skinnedMesh) {
   const toy = [];
   for (const [name, indices] of toyGroups.entries()) {
     if (indices.length >= 90) {
-      toy.push({ name, indices });
+      toy.push({ name, indices, capLoops: findOpenLoops(indices, vertToPosId) });
     }
   }
 
@@ -141,6 +244,28 @@ export class ShatteredPartsManager {
     this.scene = scene;
     this.parts = []; // Active flying/resting rigid part objects
     this.partMaterialCache = null;
+    this.fleshMaterials = null;
+    this.peppermintMaterial = null;
+  }
+
+  /** What shows inside a broken piece: raw flesh with cartoon blood on, peppermint candy with it off. */
+  getInsideMaterial(gory) {
+    if (!gory) {
+      if (!this.peppermintMaterial) {
+        this.peppermintMaterial = new THREE.MeshStandardMaterial({
+          map: createPeppermintTexture(),
+          roughness: 0.35,
+          side: THREE.DoubleSide
+        });
+      }
+      return this.peppermintMaterial;
+    }
+    if (!this.fleshMaterials) {
+      this.fleshMaterials = [1, 2, 3, 4].map(
+        (seed) => new THREE.MeshStandardMaterial({ map: createFleshTexture(seed), roughness: 0.45, side: THREE.DoubleSide })
+      );
+    }
+    return this.fleshMaterials[Math.floor(Math.random() * this.fleshMaterials.length)];
   }
 
   getPartMaterial(sourceMaterial) {
@@ -152,7 +277,7 @@ export class ShatteredPartsManager {
     return this.partMaterialCache;
   }
 
-  shatterElf(elfRoot, skinnedMesh, partsCatalog, splitStyle, impulseVec, bloodManager = null) {
+  shatterElf(elfRoot, skinnedMesh, partsCatalog, splitStyle, impulseVec, bloodManager = null, sourceElfIndex = -1) {
     elfRoot.updateMatrixWorld(true);
     skinnedMesh.skeleton.update();
 
@@ -211,8 +336,13 @@ export class ShatteredPartsManager {
       cy /= triVertCount;
       cz /= triVertCount;
 
-      const positions = new Float32Array(triVertCount * 3);
-      const uvs = uvAttr ? new Float32Array(triVertCount * 2) : null;
+      // Each open rim is closed with a fan of triangles around its center
+      const capLoops = group.capLoops || [];
+      let capVertCount = 0;
+      for (const loop of capLoops) capVertCount += loop.length * 3;
+
+      const positions = new Float32Array((triVertCount + capVertCount) * 3);
+      const uvs = uvAttr ? new Float32Array((triVertCount + capVertCount) * 2) : null;
       let maxDistSq = 0;
 
       for (let i = 0; i < triVertCount; i++) {
@@ -233,12 +363,47 @@ export class ShatteredPartsManager {
         }
       }
 
+      let write = triVertCount;
+      for (const loop of capLoops) {
+        let mx = 0, my = 0, mz = 0;
+        for (const vi of loop) {
+          mx += skinnedWorldPos[vi * 3];
+          my += skinnedWorldPos[vi * 3 + 1];
+          mz += skinnedWorldPos[vi * 3 + 2];
+        }
+        mx = mx / loop.length - cx;
+        my = my / loop.length - cy;
+        mz = mz / loop.length - cz;
+        for (let k = 0; k < loop.length; k++) {
+          // Center, then two neighbors on the rim. The texture is mapped as a disc around the center.
+          const corners = [null, k, (k + 1) % loop.length];
+          for (const corner of corners) {
+            if (corner === null) {
+              positions.set([mx, my, mz], write * 3);
+              if (uvs) uvs.set([0.5, 0.5], write * 2);
+            } else {
+              const vi = loop[corner];
+              positions.set(
+                [skinnedWorldPos[vi * 3] - cx, skinnedWorldPos[vi * 3 + 1] - cy, skinnedWorldPos[vi * 3 + 2] - cz],
+                write * 3
+              );
+              const turn = (corner / loop.length) * Math.PI * 2;
+              if (uvs) uvs.set([0.5 + Math.cos(turn) * 0.5, 0.5 + Math.sin(turn) * 0.5], write * 2);
+            }
+            write++;
+          }
+        }
+      }
+
       const partGeo = new THREE.BufferGeometry();
       partGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       if (uvs) partGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
       partGeo.computeVertexNormals();
+      partGeo.addGroup(0, triVertCount, 0);
+      partGeo.addGroup(triVertCount, capVertCount, 1);
 
-      const mesh = new THREE.Mesh(partGeo, mat);
+      const gory = Boolean(bloodManager && bloodManager.enabled);
+      const mesh = new THREE.Mesh(partGeo, [mat, this.getInsideMaterial(gory)]);
       mesh.position.set(cx, cy, cz);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -267,6 +432,8 @@ export class ShatteredPartsManager {
         vel,
         angVel,
         radius,
+        sourceElfIndex,
+        hasHitPin: false,
         swept: false,
         bloodManager,
         splatCount: 0,
@@ -286,7 +453,12 @@ export class ShatteredPartsManager {
     }
   }
 
-  update(dt) {
+  /**
+   * @param {number} dt
+   * @param {{ elves: object[], elfRadius: number, knockThreshold: number, onPartImpact: (elf: object, knockVel: THREE.Vector3) => void } | null} hitOptions
+   *   When given, heavy fast-moving chunks can nudge standing elves (pin carry).
+   */
+  update(dt, hitOptions = null) {
     const gravity = -15.5;
     const halfLane = LANE_WIDTH / 2 + 0.32;
 
@@ -340,12 +512,51 @@ export class ShatteredPartsManager {
         p.vel.x *= -0.5;
       }
 
+      if (hitOptions) this.checkPinCarry(p, hitOptions);
+
       // Remove parts that fell into the pit
       if (p.mesh.position.y <= -2.6 || p.mesh.position.z < LANE_END_Z - 2.0) {
         this.scene.remove(p.mesh);
         p.mesh.geometry.dispose();
         this.parts.splice(i, 1);
       }
+    }
+  }
+
+  /**
+   * Pin carry: a heavy chunk that is still flying fast can clip one standing elf.
+   * Each chunk contributes to at most one elf, and an elf only topples once the
+   * chunks that struck it add up to `knockThreshold`, so a single explosion
+   * tips a neighbor now and then instead of clearing the rack.
+   */
+  checkPinCarry(p, { elves, elfRadius, knockThreshold, onPartImpact }) {
+    if (p.swept || p.hasHitPin || p.life >= PART_HIT_MAX_LIFE || p.radius < PART_HIT_MIN_RADIUS) return;
+    if (p.mesh.position.y >= PART_HIT_MAX_HEIGHT) return;
+    const hSpeed = Math.hypot(p.vel.x, p.vel.z);
+    if (hSpeed <= PART_HIT_MIN_SPEED) return;
+
+    const reach = elfRadius + p.radius * 0.75;
+    const reachSq = reach * reach;
+    for (const elf of elves) {
+      if (elf.index === p.sourceElfIndex) continue;
+      if (elf.state !== 'standing' && elf.state !== 'waving' && elf.state !== 'dancing') continue;
+      const dx = elf.root.position.x - p.mesh.position.x;
+      const dz = elf.root.position.z - p.mesh.position.z;
+      if (dx * dx + dz * dz >= reachSq) continue;
+      // Only chunks travelling toward the elf count; ones spawned beside it and flying away do not
+      if (dx * p.vel.x + dz * p.vel.z <= 0) continue;
+
+      p.hasHitPin = true;
+      const knockVel = new THREE.Vector3(p.vel.x, 0, p.vel.z);
+      p.vel.x *= -0.35;
+      p.vel.z *= -0.35;
+
+      elf.partImpulseAccum = (elf.partImpulseAccum || 0) + hSpeed * (p.radius / 0.18);
+      if (elf.partImpulseAccum >= knockThreshold) {
+        elf.partImpulseAccum = 0;
+        onPartImpact(elf, knockVel);
+      }
+      return;
     }
   }
 

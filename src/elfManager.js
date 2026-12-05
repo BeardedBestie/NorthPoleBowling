@@ -9,6 +9,13 @@ export const DANCE_CLIPS = ['FunnyDancing_02', 'Hip_Hop_Dance_1', 'Hip_Hop_Dance
 
 const ELF_SCALE = 0.56;
 const ELF_RADIUS = 0.24;
+// Combined chunk impulse an elf absorbs before it tips (speed in m/s, scaled by chunk size).
+// Measured over simulated explosions on this rack: at 9, one exploding elf tips a neighbor
+// about 5% of the time, two about 25%, three about 40%, and never more than 2-3 extra elves.
+// Lower values turn every explosive throw into a strike (at 3.2, three exploding elves tip three more).
+const PART_KNOCK_THRESHOLD = 9;
+// Slowest hit at which an elf knocked over by another elf can still topple the next one (see hitElf)
+const SECOND_CARRY_MIN_SPEED = 3.5;
 const ELF_HEIGHT = 1.26;
 
 function getPinPositions(formation) {
@@ -134,11 +141,20 @@ export class ElfPinManager {
     this.onStatus = onStatus || (() => {});
     this.bloodManager = effects.bloodManager || null;
     this.fartManager = effects.fartManager || null;
+    this.crude = true;
+    this.audio = effects.audio || null;
     this.elves = [];
     this.clips = {};
     this.sourceModel = null;
     this.partsCatalog = null;
     this.shatteredParts = new ShatteredPartsManager(scene);
+    // Flying chunks tip an elf like a clipped pin: depth 2 stops it from starting a new chain or explosion
+    this.partHitOptions = {
+      elves: this.elves,
+      elfRadius: ELF_RADIUS,
+      knockThreshold: PART_KNOCK_THRESHOLD,
+      onPartImpact: (elf, vel) => this.hitElf(elf, vel, 'physics-pin', 0.45, 2)
+    };
 
     // Lab configuration state
     this.config = {
@@ -279,6 +295,7 @@ export class ElfPinManager {
       const idleName = this.pickIdleClipName(idx);
       const elf = {
         index: idx,
+        partImpulseAccum: 0,
         homePos: new THREE.Vector3(pos.x, 0, pos.z),
         root,
         pivot,
@@ -381,6 +398,11 @@ export class ElfPinManager {
   }
 
   triggerFartTaunt() {
+    // With crudeness off the elves keep it clean and dance instead
+    if (!this.crude) {
+      this.startGutterballDance();
+      return;
+    }
     let count = 0;
     const positions = [];
     for (const elf of this.elves) {
@@ -402,6 +424,13 @@ export class ElfPinManager {
       const fartDelay = 2.05 / Math.max(0.25, this.config.animSpeed);
       if (this.fartManager) {
         this.fartManager.triggerFartCloud(positions, fartDelay);
+      }
+      if (this.audio) {
+        this.audio.stopDanceMusic();
+        this.audio.play('elves-fart', { delay: fartDelay, volume: 0.9 });
+        this.audio.play('fart-cloud-start', { delay: fartDelay, volume: 0.7 });
+        // The foreground puffs reach full size about a second after the first ones appear
+        this.audio.play('fart-cloud-cover', { delay: fartDelay + 0.9, volume: 0.85 });
       }
       this.onStatus('Elves turn around... incoming FART CLOUD!');
     }
@@ -453,6 +482,7 @@ export class ElfPinManager {
         timeScale: speedJitter
       });
     }
+    if (this.audio) this.audio.startDanceMusic();
     this.onStatus(`GUTTERBALL! Elves mock you with ${chosenDance}!`);
   }
 
@@ -518,6 +548,7 @@ export class ElfPinManager {
   stopDanceParty() {
     if (!this.isDancing) return;
     this.isDancing = false;
+    if (this.audio) this.audio.stopDanceMusic();
     for (const elf of this.elves) {
       if (elf.state === 'dancing') {
         elf.state = 'standing';
@@ -529,6 +560,10 @@ export class ElfPinManager {
   }
 
   setIncomingBallPanic(active) {
+    if (this.audio && active !== this.panicActive) {
+      if (active) this.audio.startScream(this.getStandingCount());
+      else this.audio.stopScream();
+    }
     this.panicActive = active;
   }
 
@@ -586,14 +621,23 @@ export class ElfPinManager {
       return;
     }
 
-    // Subtle, skill-based bowling-pin chain reactions (requires solid speed & direct alignment)
+    // Skill-based bowling-pin chain reactions (requires solid speed & direct alignment).
+    // An elf struck by the ball always carries into the aligned elf behind it. Elves knocked over by other
+    // elves carry on only some of the time, more often the harder they were hit, and the chain ends after
+    // three links: this is what reaches the two back corners, so a strike takes a well-placed, fast ball
+    // and is never guaranteed.
     const impactSpeed = impactVel.length();
-    if (depth < 2 && impactSpeed > 7.5) {
+    const carries =
+      depth === 0
+        ? impactSpeed > 7.5
+        : depth <= 2 && Math.random() < THREE.MathUtils.clamp((impactSpeed - SECOND_CARRY_MIN_SPEED) / 6, 0, 0.9);
+    if (carries) {
       const impactDir = new THREE.Vector3(impactVel.x, 0, impactVel.z);
       if (impactDir.lengthSq() > 0.001) impactDir.normalize();
       else impactDir.set(0, 0, -1);
 
-      const reach = depth === 0 ? 0.86 : 0.72;
+      // Neighbors in the rack stand 0.79 apart
+      const reach = 0.86;
       const reachSq = reach * reach;
 
       for (const other of this.elves) {
@@ -652,15 +696,26 @@ export class ElfPinManager {
     if (mode === 'shatter-parts' && this.partsCatalog && elf.skinnedMesh) {
       elf.state = 'shattered';
       elf.root.visible = false;
+      if (this.audio) this.audio.play('elves-explode', { minInterval: 0.3 });
       this.shatteredParts.shatterElf(
         elf.root,
         elf.skinnedMesh,
         this.partsCatalog,
         this.config.partSplitStyle,
         impactVel,
-        this.bloodManager
+        this.bloodManager,
+        elf.index
       );
       return;
+    }
+
+    // About half of the elves knocked over grunt, slightly apart and at slightly different pitches
+    if (this.audio && Math.random() < 0.5) {
+      this.audio.play('elf-oof', {
+        volume: 0.8,
+        delay: Math.random() * 0.14,
+        rate: 0.93 + Math.random() * 0.16
+      });
     }
 
     if (mode === 'physics-pin') {
@@ -851,6 +906,11 @@ export class ElfPinManager {
     this.shatteredParts.clearAll();
   }
 
+  /** Forget chunk impacts from the previous throw so they never add up across throws. */
+  resetPartImpulses() {
+    for (const elf of this.elves) elf.partImpulseAccum = 0;
+  }
+
   resetRack(newFormation = null) {
     if (newFormation) this.config.formation = newFormation;
     const positions = getPinPositions(this.config.formation);
@@ -879,6 +939,7 @@ export class ElfPinManager {
       elf.slideVel.set(0, 0, 0);
       elf.tiltQuat.identity();
       elf.state = 'standing';
+      elf.partImpulseAccum = 0;
       elf.chaosDelay = 0;
       elf.chaosPaused = false;
       elf.idleName = this.pickIdleClipName(i);
@@ -1124,7 +1185,7 @@ export class ElfPinManager {
       }
     }
 
-    this.shatteredParts.update(dt);
+    this.shatteredParts.update(dt, this.partHitOptions);
   }
 }
 

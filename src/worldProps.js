@@ -124,12 +124,47 @@ function extractBakedPieces(mesh, maxPieces = 34) {
   return primaries.map((p) => ({ indices: p.indices, isSnowBase: p.isSnowBase }));
 }
 
+// Where the outhouse elf ends up: hidden from the lane behind the pinsetter's back wall (its rear face is at z = -14.1)
+const URINAL_SPOT = { x: 0.35, z: -15.0 };
+const _elfTangent = new THREE.Vector3();
+
+function createYellowSnowTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const blot = (x, y, r, color, alpha) => {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, color);
+    g.addColorStop(0.6, color);
+    g.addColorStop(1, 'rgba(240, 214, 60, 0)');
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  blot(128, 128, 112, 'rgba(244, 226, 96, 1)', 0.75);
+  blot(104, 118, 62, 'rgba(236, 200, 40, 1)', 0.8);
+  blot(156, 140, 48, 'rgba(232, 190, 28, 1)', 0.8);
+  blot(132, 96, 30, 'rgba(222, 172, 16, 1)', 0.85);
+  blot(178, 96, 20, 'rgba(236, 200, 40, 1)', 0.8);
+  blot(74, 160, 18, 'rgba(236, 200, 40, 1)', 0.8);
+  ctx.globalAlpha = 1;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export class WorldPropsManager {
   constructor(scene, onStatus) {
     this.scene = scene;
     this.onStatus = onStatus || (() => {});
     this.buildings = {}; // 'left' (outhouse) | 'right' (cottage)
     this.debris = [];    // Active flying building pieces
+    this.outhouseElf = null; // The elf caught inside the outhouse when it is smashed
+    this.urinalSpot = null;
+    this.crude = true;
   }
 
   loadGLB(url) {
@@ -137,13 +172,14 @@ export class WorldPropsManager {
   }
 
   async loadAll() {
-    const [tree1, tree2, tree3, outhouse, cottage, santasHouse] = await Promise.all([
+    const [tree1, tree2, tree3, outhouse, cottage, santasHouse, outhouseElf] = await Promise.all([
       this.loadGLB('/models/tree1.glb'),
       this.loadGLB('/models/tree2.glb'),
       this.loadGLB('/models/tree3.glb'),
       this.loadGLB('/models/outhouse.glb'),
       this.loadGLB('/models/cottage.glb'),
-      this.loadGLB('/models/SantasHouse.glb')
+      this.loadGLB('/models/SantasHouse.glb'),
+      this.loadGLB('/models/outhouse_elf.glb')
     ]);
 
     // 1. Place real 3D trees around the snowy North Pole alley
@@ -201,6 +237,9 @@ export class WorldPropsManager {
       if (o.isMesh) {
         o.castShadow = false;
         o.receiveShadow = false;
+        // The model ships double-sided, which draws the back faces of its overlapping inner
+        // shells; those fight the outer walls for depth and flicker as the splash camera sways.
+        o.material.side = THREE.FrontSide;
       }
     });
     const houseScale = 14.5;
@@ -224,6 +263,9 @@ export class WorldPropsManager {
       rotY: Math.PI * 0.22,
       hitRadius: 1.25
     });
+
+    this.setupOuthouseElf(outhouseElf, this.buildings.left);
+    this.buildUrinalSpot();
 
     // 3. Setup Smashable Cottage on the RIGHT (much bigger!) + Festive Front Christmas Lights
     this.setupBuilding('right', 'Cottage', cottage.scene, {
@@ -304,6 +346,195 @@ export class WorldPropsManager {
       hitRadius: cfg.hitRadius,
       smashed: false
     };
+  }
+
+  /** The elf sitting in the outhouse: out of sight until the outhouse is smashed, then it bolts. */
+  setupOuthouseElf(gltf, outhouse) {
+    if (!gltf || !outhouse) return;
+    const model = gltf.scene;
+    model.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        // A running skinned mesh strays far from its rest-pose bounds, so it must never be culled by them
+        o.frustumCulled = false;
+      }
+    });
+    const height = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).y || 1;
+    const root = new THREE.Group();
+    root.add(model);
+    root.scale.setScalar(1.3 / height);
+    root.visible = false;
+    this.scene.add(root);
+
+    const mixer = new THREE.AnimationMixer(model);
+    const runClip =
+      gltf.animations.find((c) => c.name === 'run_fast_5') ||
+      gltf.animations.find((c) => /run/i.test(c.name)) ||
+      gltf.animations[0];
+    const run = runClip ? mixer.clipAction(runClip) : null;
+    if (run) run.timeScale = 1.25;
+    const idleClip = gltf.animations.find((c) => /urinal/i.test(c.name));
+    const idle = idleClip ? mixer.clipAction(idleClip) : null;
+
+    // Out of the outhouse, through the gap in the left-hand trees, round the back of them,
+    // and in behind the pinsetter wall to the urinal
+    const y = -0.22;
+    const path = new THREE.CatmullRomCurve3(
+      [
+        [outhouse.center.x, outhouse.center.z],
+        [-5.6, -7.6],
+        [-8.6, -11.6],
+        [-10.6, -15.2],
+        [-10.2, -18.6],
+        [-8.4, -21.2],
+        [-5.5, -20.4],
+        [-3.4, -17.6],
+        [-1.6, -15.5],
+        [URINAL_SPOT.x, URINAL_SPOT.z]
+      ].map(([x, z]) => new THREE.Vector3(x, y, z)),
+      false,
+      'centripetal'
+    );
+
+    this.outhouseElf = {
+      root,
+      mixer,
+      run,
+      idle,
+      path,
+      pathLength: path.getLength(),
+      travelled: 0,
+      speed: 7.2,
+      state: 'hidden' // 'hidden' | 'running' | 'idle'
+    };
+  }
+
+  startOuthouseElfEscape() {
+    const elf = this.outhouseElf;
+    if (!elf || !this.crude) return;
+    elf.travelled = 0;
+    elf.state = 'running';
+    elf.mixer.stopAllAction();
+    if (elf.run) elf.run.reset().play();
+    this.placeOuthouseElfOnPath();
+    elf.root.visible = true;
+  }
+
+  placeOuthouseElfOnPath() {
+    const elf = this.outhouseElf;
+    const u = Math.min(1, elf.travelled / elf.pathLength);
+    elf.path.getPointAt(u, elf.root.position);
+    const tangent = elf.path.getTangentAt(u, _elfTangent);
+    elf.root.rotation.y = Math.atan2(tangent.x, tangent.z);
+  }
+
+  resetOuthouseElf() {
+    const elf = this.outhouseElf;
+    if (!elf) return;
+    elf.state = 'hidden';
+    elf.root.visible = false;
+    elf.mixer.stopAllAction();
+  }
+
+  /** The easter egg behind the pinsetter wall: a urinal on a plank screen, with yellow snow under it. */
+  buildUrinalSpot() {
+    const group = new THREE.Group();
+    const snowY = -0.22;
+    const porcelain = new THREE.MeshStandardMaterial({ color: '#f4f7fa', roughness: 0.18, metalness: 0.05 });
+    const chrome = new THREE.MeshStandardMaterial({ color: '#c9d3de', roughness: 0.2, metalness: 0.9 });
+    const wood = new THREE.MeshStandardMaterial({ color: '#6b4222', roughness: 0.85 });
+    const snow = new THREE.MeshStandardMaterial({ color: '#f2f8ff', roughness: 0.9 });
+
+    // Plank screen the urinal hangs on
+    for (let i = 0; i < 4; i++) {
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.55 + (i % 2) * 0.08, 0.07), wood);
+      plank.position.set(-0.48 + i * 0.32, plank.geometry.parameters.height / 2, -0.06);
+      plank.rotation.z = (i - 1.5) * 0.012;
+      plank.castShadow = true;
+      group.add(plank);
+    }
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.1, 0.05), wood);
+    rail.position.set(0, 1.2, -0.115);
+    group.add(rail);
+    const screenSnow = new THREE.Mesh(new THREE.BoxGeometry(1.34, 0.09, 0.14), snow);
+    screenSnow.position.set(0, 1.63, -0.06);
+    group.add(screenSnow);
+
+    // Porcelain back plate, bowl and lip
+    const plate = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.42, 6, 16), porcelain);
+    plate.scale.set(1, 1, 0.28);
+    plate.position.set(0, 0.74, 0.02);
+    group.add(plate);
+    const bowl = new THREE.Mesh(
+      new THREE.SphereGeometry(0.21, 18, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+      porcelain
+    );
+    bowl.scale.set(1, 1.15, 0.95);
+    bowl.position.set(0, 0.62, 0.17);
+    group.add(bowl);
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.028, 8, 22), porcelain);
+    lip.rotation.x = Math.PI / 2;
+    lip.scale.set(1, 0.95, 1);
+    lip.position.set(0, 0.62, 0.17);
+    group.add(lip);
+    const basin = new THREE.Mesh(
+      new THREE.CircleGeometry(0.185, 18),
+      new THREE.MeshStandardMaterial({ color: '#d8e2ea', roughness: 0.3 })
+    );
+    basin.rotation.x = -Math.PI / 2;
+    basin.position.set(0, 0.6, 0.17);
+    group.add(basin);
+
+    // Flush pipe and handle
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.3, 8), chrome);
+    pipe.position.set(0, 1.26, 0.03);
+    group.add(pipe);
+    const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.07, 10), chrome);
+    valve.position.set(0, 1.42, 0.03);
+    group.add(valve);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.16, 6), chrome);
+    handle.rotation.z = Math.PI / 2;
+    handle.position.set(0.1, 1.42, 0.03);
+    group.add(handle);
+
+    // Yellow snow: a stained patch with a few tinted lumps
+    const yellowSnow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.62, 28),
+      new THREE.MeshStandardMaterial({
+        map: createYellowSnowTexture(),
+        transparent: true,
+        roughness: 0.9,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2
+      })
+    );
+    yellowSnow.rotation.x = -Math.PI / 2;
+    yellowSnow.scale.set(1, 0.8, 1);
+    yellowSnow.position.set(0.02, 0.012, 0.3);
+    yellowSnow.renderOrder = 2;
+    group.add(yellowSnow);
+    const lumpMat = new THREE.MeshStandardMaterial({ color: '#f1d94a', roughness: 0.85, flatShading: true });
+    for (const [x, z, r] of [[-0.16, 0.2, 0.09], [0.14, 0.14, 0.07], [0.03, 0.34, 0.06], [0.24, 0.36, 0.045]]) {
+      const lump = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), lumpMat);
+      lump.scale.y = 0.45;
+      lump.position.set(x, 0.01, z);
+      group.add(lump);
+    }
+
+    // The urinal faces the lane, so whoever uses it has their back to the camera
+    group.position.set(URINAL_SPOT.x, snowY, URINAL_SPOT.z - 0.68);
+    group.visible = this.crude;
+    this.scene.add(group);
+    this.urinalSpot = group;
+  }
+
+  /** Crudeness off removes the outhouse elf, the urinal and the yellow snow. */
+  setCrude(flag) {
+    this.crude = Boolean(flag);
+    if (this.urinalSpot) this.urinalSpot.visible = this.crude;
+    if (!this.crude) this.resetOuthouseElf();
   }
 
   getBuildingTarget(side) {
@@ -419,6 +650,8 @@ export class WorldPropsManager {
       this.debris.push({ mesh: pieceMesh, vel, angVel, radius });
     }
 
+    if (side === 'left') this.startOuthouseElfEscape();
+
     this.onStatus(
       side === 'left'
         ? 'BOOM!! GUTTER-JUMP SMASHED THE OUTHOUSE!'
@@ -433,6 +666,7 @@ export class WorldPropsManager {
       d.mesh.geometry.dispose();
     }
     this.debris.length = 0;
+    this.resetOuthouseElf();
 
     for (const b of Object.values(this.buildings)) {
       b.smashed = false;
@@ -444,6 +678,29 @@ export class WorldPropsManager {
   update(dt) {
     const gravity = -16.0;
     const snowY = -0.22;
+
+    const elf = this.outhouseElf;
+    if (elf && elf.state !== 'hidden') {
+      elf.mixer.update(dt);
+      if (elf.state === 'running') {
+        elf.travelled += elf.speed * dt;
+        this.placeOuthouseElfOnPath();
+        if (elf.travelled >= elf.pathLength) {
+          elf.state = 'idle';
+          if (elf.idle) {
+            elf.idle.reset().play();
+            if (elf.run) elf.run.crossFadeTo(elf.idle, 0.3, false);
+          } else if (elf.run) {
+            elf.run.stop();
+          }
+        }
+      } else {
+        // Turn to face the urinal, away from the lane
+        let diff = Math.PI - elf.root.rotation.y;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        elf.root.rotation.y += diff * Math.min(1, dt * 9);
+      }
+    }
 
     for (const d of this.debris) {
       if (d.isStatic) continue;
