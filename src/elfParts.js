@@ -268,6 +268,13 @@ export class ShatteredPartsManager {
     return this.fleshMaterials[Math.floor(Math.random() * this.fleshMaterials.length)];
   }
 
+  /** Builds the interior textures ahead of the first shatter, which would otherwise stall on drawing them. */
+  warmUp(renderer) {
+    this.getInsideMaterial(false);
+    this.getInsideMaterial(true);
+    for (const mat of [this.peppermintMaterial, ...this.fleshMaterials]) renderer.initTexture(mat.map);
+  }
+
   getPartMaterial(sourceMaterial) {
     if (!this.partMaterialCache) {
       const mat = Array.isArray(sourceMaterial) ? sourceMaterial[0].clone() : sourceMaterial.clone();

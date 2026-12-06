@@ -47,6 +47,9 @@ const SINGLES = [
   'ui-turn-chime'
 ];
 
+// Needed by the very first taps, so fetched ahead of the rest
+const FIRST_EFFECTS = ['ui-click', 'start-game-jingle'];
+
 const MUSIC = {
   splash: { tracks: ['music-splash'], volume: 0.5 },
   game: { tracks: ['music-game-1', 'music-game-2'], volume: 0.16 }
@@ -85,27 +88,47 @@ export class AudioManager {
     else this.tryAutoplay();
   }
 
-  /** Downloads everything up front: the title music first, then the effects, then the in-game music. */
+  /**
+   * Downloads in order of need so nothing competes with the models for bandwidth: the title music and the
+   * two sounds the first taps play straight away, everything else once the models are in (loadRemaining).
+   */
   preload() {
     this.preloadMusic('music-splash');
-    const names = [...SINGLES, ...Object.values(GROUPS).flat()];
-    for (const name of names) {
-      fetch(`${AUDIO_DIR}${name}.mp3`)
-        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(String(res.status)))))
-        .then((data) => {
-          if (this.ctx) this.decode(name, data);
-          else this.encoded.set(name, data);
-        })
-        .catch((err) => console.warn(`Sound ${name} failed to load:`, err));
-    }
-    const rest = () => MUSIC.game.tracks.forEach((track) => this.preloadMusic(track));
-    if (document.readyState === 'complete') setTimeout(rest, 1500);
-    else window.addEventListener('load', () => setTimeout(rest, 1500), { once: true });
+    FIRST_EFFECTS.forEach((name) => this.fetchEffect(name));
+    // If the game never signals that the models are in, carry on anyway
+    setTimeout(() => this.loadRemaining(), 8000);
+  }
+
+  /** Called once the 3D models have loaded: the rest of the effects, then the in-game music. */
+  loadRemaining() {
+    if (this.remainingRequested) return;
+    this.remainingRequested = true;
+    const names = [...SINGLES, ...Object.values(GROUPS).flat()].filter((name) => !FIRST_EFFECTS.includes(name));
+    Promise.allSettled(names.map((name) => this.fetchEffect(name))).then(() => {
+      MUSIC.game.tracks.forEach((track) => this.preloadMusic(track));
+    });
+  }
+
+  fetchEffect(name) {
+    return fetch(`${AUDIO_DIR}${name}.mp3`)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(String(res.status)))))
+      .then((data) => {
+        if (this.ctx) this.decode(name, data);
+        else this.encoded.set(name, data);
+      })
+      .catch((err) => console.warn(`Sound ${name} failed to load:`, err));
   }
 
   /** A buffering <audio> element per track, handed to startMusic() so playback begins without a download wait. */
   preloadMusic(track) {
     if (this.musicPreloads.has(track)) return this.musicPreloads.get(track);
+    // early-load.js starts the title music from the page head
+    const early = window.__npbEarly && window.__npbEarly.music[track];
+    if (early) {
+      delete window.__npbEarly.music[track];
+      this.musicPreloads.set(track, early);
+      return early;
+    }
     const el = new Audio();
     el.preload = 'auto';
     el.src = `${AUDIO_DIR}${track}.mp3`;

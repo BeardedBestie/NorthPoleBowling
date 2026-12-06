@@ -530,6 +530,19 @@ export class WorldPropsManager {
     this.urinalSpot = group;
   }
 
+  /**
+   * Compiles the materials of everything that is hidden until mid-game (the outhouse elf, the urinal),
+   * so their first appearance does not stutter. Shader compilation runs in the background where supported.
+   */
+  warmUp(renderer, camera) {
+    const hidden = [this.outhouseElf && this.outhouseElf.root, this.urinalSpot].filter((o) => o && !o.visible);
+    for (const o of hidden) o.visible = true;
+    // The list of what to compile is taken now; visibility can go straight back
+    const done = renderer.compileAsync(this.scene, camera).catch(() => {});
+    for (const o of hidden) o.visible = false;
+    return done;
+  }
+
   /** Crudeness off removes the outhouse elf, the urinal and the yellow snow. */
   setCrude(flag) {
     this.crude = Boolean(flag);

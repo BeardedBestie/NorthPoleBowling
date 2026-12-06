@@ -31,7 +31,10 @@ export async function loadCachedGLB(url, onProgress) {
       let response = await cache.match(url);
 
       if (!response) {
-        response = await fetch(url);
+        // early-load.js may have started this download before this script was even parsed
+        const early = window.__npbEarly && window.__npbEarly.models[url];
+        if (early) delete window.__npbEarly.models[url];
+        response = await (early ? early.catch(() => fetch(url)) : fetch(url));
         if (!response.ok) {
           throw new Error(`HTTP ${response.status} fetching ${url}`);
         }
