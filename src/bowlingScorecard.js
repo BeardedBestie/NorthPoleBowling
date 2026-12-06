@@ -1,14 +1,31 @@
+export const FULL_GAME_FRAMES = 10;
+export const QUICK_GAME_FRAMES = 5;
+
+/** The two match lengths on offer. Anything else falls back to the given default. */
+export function normalizeFrames(value, fallback = FULL_GAME_FRAMES) {
+  const n = Number(value);
+  return n === QUICK_GAME_FRAMES || n === FULL_GAME_FRAMES ? n : fallback;
+}
+
 /**
- * Standard 10-frame Bowling Scorecard engine with full strike/spare/10th-frame scoring.
+ * Bowling scorecard engine with full strike/spare/final-frame scoring.
+ * A full game is 10 frames; a Quick Bowl is 5, with the 5th frame playing like a 10th.
  */
 export class BowlingScorecard {
-  constructor() {
+  constructor(totalFrames = FULL_GAME_FRAMES) {
+    this.totalFrames = normalizeFrames(totalFrames);
+    this.lastFrame = this.totalFrames - 1;
     this.reset();
+  }
+
+  /** The highest possible score: a strike on every roll. */
+  get maxScore() {
+    return this.totalFrames * 30;
   }
 
   reset() {
     this.rolls = []; // flat array of pin counts knocked on each roll
-    this.frameIndex = 0; // 0..9
+    this.frameIndex = 0; // 0..lastFrame
     this.rollInFrame = 0; // 0, 1, (2 in 10th)
     this.pinsStanding = 10;
     this.gameOver = false;
@@ -21,7 +38,7 @@ export class BowlingScorecard {
    */
   recordRoll(knocked, isGutter = false) {
     if (this.gameOver) {
-      return { needsRackReset: true, isStrike: false, isSpare: false, isGutter: false, gameOver: true, frameIndex: 9 };
+      return { needsRackReset: true, isStrike: false, isSpare: false, isGutter: false, gameOver: true, frameIndex: this.lastFrame };
     }
 
     const pins = Math.max(0, Math.min(this.pinsStanding, knocked));
@@ -31,8 +48,8 @@ export class BowlingScorecard {
     let isSpare = false;
     let needsRackReset = false;
 
-    if (this.frameIndex < 9) {
-      // Frames 1-9
+    if (this.frameIndex < this.lastFrame) {
+      // Every frame before the final one
       if (this.rollInFrame === 0) {
         if (pins === 10) {
           isStrike = true;
@@ -55,8 +72,8 @@ export class BowlingScorecard {
         needsRackReset = true;
       }
     } else {
-      // 10th Frame
-      const f10 = this.getFrames()[9];
+      // Final frame
+      const f10 = this.getFrames()[this.lastFrame];
       if (this.rollInFrame === 0) {
         if (pins === 10) {
           isStrike = true;
@@ -114,22 +131,22 @@ export class BowlingScorecard {
   }
 
   /**
-   * Computes display symbols and cumulative scores for all 10 frames.
+   * Computes display symbols and cumulative scores for every frame.
    */
   getFrames() {
     const frames = [];
     let rollIdx = 0;
     let runningTotal = 0;
 
-    for (let f = 0; f < 10; f++) {
+    for (let f = 0; f < this.totalFrames; f++) {
       const frame = {
         index: f,
         rolls: [],
-        symbols: f === 9 ? ['', '', ''] : ['', ''],
+        symbols: f === this.lastFrame ? ['', '', ''] : ['', ''],
         score: null
       };
 
-      if (f < 9) {
+      if (f < this.lastFrame) {
         const r1 = this.rolls[rollIdx];
         if (r1 !== undefined) {
           frame.rolls.push(r1);
@@ -165,7 +182,7 @@ export class BowlingScorecard {
           }
         }
       } else {
-        // 10th Frame
+        // Final frame
         const r1 = this.rolls[rollIdx];
         const r2 = this.rolls[rollIdx + 1];
         const r3 = this.rolls[rollIdx + 2];
@@ -237,6 +254,7 @@ export class BowlingScorecard {
   serialize() {
     const stats = this.getStats();
     return {
+      totalFrames: this.totalFrames,
       rolls: [...this.rolls],
       frameIndex: this.frameIndex,
       rollInFrame: this.rollInFrame,

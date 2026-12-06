@@ -292,9 +292,9 @@ export class MultiplayerClient {
     }
   }
 
-  createRoom(name, bumpers = false, crude = true) {
+  createRoom(name, bumpers = false, crude = true, frames = 10) {
     this.clearSession();
-    this.sendOrQueue({ type: 'create_room', name, bumpers: Boolean(bumpers), crude: Boolean(crude) });
+    this.sendOrQueue({ type: 'create_room', name, bumpers: Boolean(bumpers), crude: Boolean(crude), frames });
   }
 
   joinRoom(roomCode, name, bumpers = false) {
@@ -387,8 +387,8 @@ export class MultiplayerClient {
     return { ok: res.ok, status: res.status, ...data };
   }
 
-  async fetchLeaderboard() {
-    const res = await fetch('/api/leaderboard', {
+  async fetchLeaderboard(frames = 10) {
+    const res = await fetch(`/api/leaderboard?frames=${frames === 5 ? 5 : 10}`, {
       headers: { Accept: 'application/json' }
     });
     if (!res.ok) throw new Error('Failed to load leaderboard');
@@ -423,7 +423,7 @@ export class MultiplayerClient {
   }
 
   /** Posts a finished solo game. The server recomputes the score from the rolls. */
-  async submitSoloScore({ playerName, rolls }) {
+  async submitSoloScore({ playerName, rolls, frames = 10 }) {
     const sessionToken = this.soloSessionPromise ? await this.soloSessionPromise : null;
     if (!sessionToken) {
       throw new Error('Could not reach the leaderboard when this game started. Play another game to save a score.');
@@ -434,7 +434,7 @@ export class MultiplayerClient {
         'Content-Type': 'application/json',
         Accept: 'application/json'
       },
-      body: JSON.stringify({ playerName, rolls: [...rolls], sessionToken })
+      body: JSON.stringify({ playerName, rolls: [...rolls], frames, sessionToken })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
