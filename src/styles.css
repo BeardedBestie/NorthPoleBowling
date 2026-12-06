@@ -2564,10 +2564,6 @@ html, body {
   background: radial-gradient(circle at 50% 30%, rgba(20, 44, 78, 0.82), rgba(4, 9, 20, 0.92));
 }
 
-#credits-modal {
-  z-index: 125;
-}
-
 .welcome-card {
   width: min(440px, 94vw);
   max-height: 92vh;

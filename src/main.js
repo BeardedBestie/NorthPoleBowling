@@ -1588,6 +1588,9 @@ async function init() {
     ]);
 
     initElfFacePortrait();
+    // The models are in: now the remaining sounds can download, and the server can wake up
+    audio.loadRemaining();
+    mpClient.warmUp();
 
     bowling = new BowlingController(scene, elfManager, {
       worldProps,
@@ -1771,6 +1774,13 @@ async function init() {
     });
 
     loadingOverlay.classList.add('hidden');
+    // While the player is on the title screen, get ahead of the first-throw and first-shatter stutters
+    const warmUpGraphics = () => {
+      elfManager.shatteredParts.warmUp(renderer);
+      void worldProps.warmUp(renderer, camera);
+    };
+    if ('requestIdleCallback' in window) requestIdleCallback(warmUpGraphics, { timeout: 3000 });
+    else setTimeout(warmUpGraphics, 800);
     // Dev-only handle for driving the game from the browser console
     if (import.meta.env.DEV) window.__npb = { bowling, audio, elfManager, worldProps, celebration, camera, controls, players, renderScorecard };
     showStatus('10-Pin North Pole Bowling ready! Press SPACE to aim & throw!');
@@ -2065,9 +2075,6 @@ function wireUI() {
   document.getElementById('btn-welcome-ok').addEventListener('click', () => {
     localStorage.setItem('npb_welcome_seen', 'true');
     welcomeModal.classList.add('hidden');
-  });
-  document.getElementById('btn-welcome-credits').addEventListener('click', () => {
-    creditsModal.classList.remove('hidden');
   });
 
   // Credits Modal from Settings

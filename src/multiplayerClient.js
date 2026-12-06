@@ -387,6 +387,14 @@ export class MultiplayerClient {
     return { ok: res.ok, status: res.status, ...data };
   }
 
+  /**
+   * The server scales to zero when idle and is slow on its first request. A ping from the title
+   * screen wakes it so the first leaderboard, solo session or room request does not wait.
+   */
+  warmUp() {
+    fetch('/api/health', { headers: { Accept: 'application/json' } }).catch(() => {});
+  }
+
   async fetchLeaderboard(frames = 10) {
     const res = await fetch(`/api/leaderboard?frames=${frames === 5 ? 5 : 10}`, {
       headers: { Accept: 'application/json' }
