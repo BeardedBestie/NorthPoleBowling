@@ -1890,9 +1890,10 @@ html, body {
 }
 
 .mode-choice-icon {
-  font-size: 1.7rem;
+  font-size: 2.1rem;
   line-height: 1;
   flex-shrink: 0;
+  display: flex;
 }
 
 .mode-choice-text {
@@ -2568,7 +2569,7 @@ html, body {
   width: min(440px, 94vw);
   max-height: 92vh;
   overflow-y: auto;
-  padding-top: 30px;
+  padding-top: 52px;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -2588,7 +2589,7 @@ html, body {
 /* String of Christmas lights across the top edge */
 .welcome-lights {
   position: absolute !important;
-  top: 8px;
+  top: 30px;
   left: 14px;
   right: 14px;
   height: 12px;
@@ -2649,4 +2650,109 @@ html, body {
   .match-type-thumb {
     transition: none;
   }
+}
+
+/* =========================================================================
+   ICONS (sprite in index.html): .ico = Lucide line icon, .ico-x = coloured Christmas icon
+   ========================================================================= */
+.ico {
+  width: 1.15em;
+  height: 1.15em;
+  flex-shrink: 0;
+  vertical-align: -0.2em;
+  pointer-events: none;
+}
+
+.ico-x {
+  width: 1.35em;
+  height: 1.35em;
+  vertical-align: -0.3em;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+
+button > .ico:not(:only-child),
+h2 > .ico,
+label > .ico,
+.settings-title > .ico,
+.mp-turn-banner > .ico,
+.gameover-name > .ico,
+.player-tab-pill span > .ico {
+  margin-right: 0.35em;
+}
+
+.icon-btn,
+.settings-cog-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-btn .ico {
+  width: 18px;
+  height: 18px;
+}
+
+.settings-cog-btn .ico {
+  width: 22px;
+  height: 22px;
+}
+
+.toggle-row label,
+.settings-title {
+  display: inline-flex;
+  align-items: center;
+}
+
+.medal-1 .ico { color: #ffd54a; }
+.medal-2 .ico { color: #d5dde6; }
+.medal-3 .ico { color: #d98a4a; }
+
+.lb-rank .ico {
+  width: 22px;
+  height: 22px;
+}
+
+/* Choose Game Mode: the title carries the dialog now that the subtitle is gone */
+.modal-header h2.mode-select-title {
+  font-size: 2.5rem;
+  line-height: 1.05;
+}
+
+.mode-select-card .modal-header {
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 420px) {
+  .modal-header h2.mode-select-title {
+    font-size: 2rem;
+  }
+}
+
+/* =========================================================================
+   SNOWCAPS on every wooden dialog
+   ========================================================================= */
+.wood-modal {
+  padding-top: 38px;
+}
+
+.wood-modal::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 26px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 24' preserveAspectRatio='none'%3E%3Cpath d='M0 0h120v10c-6 0-7 9-13 9s-6-7-12-7-8 11-15 11-7-9-14-9-6 6-12 6-7-10-14-10-7 8-13 8-6-6-12-6S6 10 0 10z' fill='%23ffffff'/%3E%3C/svg%3E") repeat-x top left / 132px 26px;
+  filter: drop-shadow(0 2px 0 #cfe6fb) drop-shadow(0 3px 4px rgba(10, 30, 60, 0.45));
+  pointer-events: none;
+  z-index: 2;
+}
+
+.mode-secondary-row button {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  font-size: 0.72rem;
+  padding-left: 8px;
+  padding-right: 8px;
 }
