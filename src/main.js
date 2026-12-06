@@ -63,7 +63,8 @@ const playersCrudeToggle = document.getElementById('players-crude-toggle');
 const onlineCrudeToggle = document.getElementById('online-crude-toggle');
 const onlineCrudeRow = document.getElementById('online-crude-row');
 const settingDyncamToggle = document.getElementById('setting-dyncam-toggle');
-const settingSoundToggle = document.getElementById('setting-sound-toggle');
+const settingMusicToggle = document.getElementById('setting-music-toggle');
+const settingSfxToggle = document.getElementById('setting-sfx-toggle');
 
 const playersModal = document.getElementById('players-modal');
 const playersListEl = document.getElementById('players-list');
@@ -1990,10 +1991,15 @@ function wireUI() {
   playersCrudeToggle.addEventListener('change', (e) => setCrudePref(e.target.checked));
   onlineCrudeToggle.addEventListener('change', (e) => setCrudePref(e.target.checked));
 
-  settingSoundToggle.checked = audio.enabled;
-  settingSoundToggle.addEventListener('change', (e) => {
+  settingMusicToggle.checked = audio.musicEnabled;
+  settingMusicToggle.addEventListener('change', (e) => {
     markUserActivity();
-    audio.setEnabled(e.target.checked);
+    audio.setMusicEnabled(e.target.checked);
+  });
+  settingSfxToggle.checked = audio.sfxEnabled;
+  settingSfxToggle.addEventListener('change', (e) => {
+    markUserActivity();
+    audio.setSfxEnabled(e.target.checked);
   });
 
   settingDyncamToggle.addEventListener('change', (e) => {
