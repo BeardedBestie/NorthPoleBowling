@@ -145,6 +145,13 @@ function stepBallOnSnow(mesh, vel, dt) {
 
 const _gutterRollAxis = new THREE.Vector3(1, 0, 0);
 
+// Ball against a standing elf: the share of the ball's speed along the line of contact that it loses,
+// and how much of that speed the elf picks up as a slide
+const BALL_BOUNCE_LOSS = 0.3;
+const ELF_SHOVE_GAIN = 0.55;
+// Ball against a fallen elf: the ball is far heavier, so it keeps most of its speed
+const PUSH_BALL_SHARE = 0.22;
+
 export class BowlingController {
   constructor(scene, elfManager, callbacks = {}) {
     this.scene = scene;
@@ -218,6 +225,7 @@ export class BowlingController {
     this.bumpersActive = false;
     this.inGutter = false;
     this.gutterTime = 0;
+    this.ballResting = false;
     this.gutterRolling = false;
     this.jumpedGutter = false;
     this.targetBuildingSide = null;
@@ -336,6 +344,46 @@ export class BowlingController {
     old.dispose();
   }
 
+  /**
+   * Contact between the rolling ball and an elf lying on the lane. The ball is kept outside the elf's
+   * body and whatever speed it has into the elf is shared: most goes to the elf, which slides ahead.
+   */
+  pushFallenElf(elf) {
+    const dx = elf.root.position.x - this.ball.position.x;
+    const dz = elf.root.position.z - this.ball.position.z;
+    const reach = (BALL_RADIUS + ELF_RADIUS) * 0.85;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= reach * reach || distSq < 1e-6) return;
+
+    const dist = Math.sqrt(distSq);
+    const nx = dx / dist;
+    const nz = dz / dist;
+    this.ball.position.x = elf.root.position.x - nx * reach;
+    this.ball.position.z = elf.root.position.z - nz * reach;
+
+    // Closing speed along the line between them
+    const closing = (this.vel.x - elf.slideVel.x) * nx + (this.vel.z - elf.slideVel.z) * nz;
+    if (closing <= 0) return;
+    this.vel.x -= nx * closing * PUSH_BALL_SHARE;
+    this.vel.z -= nz * closing * PUSH_BALL_SHARE;
+    elf.slideVel.x += nx * closing * (1 - PUSH_BALL_SHARE);
+    elf.slideVel.z += nz * closing * (1 - PUSH_BALL_SHARE);
+  }
+
+  /** The pinsetter's sweep bar carries a ball that stopped on the lane back into the pit. */
+  pushBallWithSweeper(sweeperZ) {
+    if (!this.ballResting || !this.ball.visible) return;
+    const front = sweeperZ - BALL_RADIUS - 0.08;
+    if (this.ball.position.z <= front) return;
+    const moved = this.ball.position.z - front;
+    this.ball.position.z = front;
+    this.ball.rotateOnWorldAxis(_gutterRollAxis, -moved / BALL_RADIUS);
+    if (front < LANE_END_Z - 0.3) {
+      this.ball.visible = false;
+      this.ballResting = false;
+    }
+  }
+
   /** Carries an already-scored gutterball on down the gutter and into the pit. */
   stepGutterBall(dt) {
     this.vel.multiplyScalar(Math.pow(0.95, dt));
@@ -360,6 +408,7 @@ export class BowlingController {
     this.phase = 'aim';
     this.inGutter = false;
     this.gutterTime = 0;
+    this.ballResting = false;
     this.gutterRolling = false;
     this.jumpedGutter = false;
     this.targetBuildingSide = null;
@@ -414,6 +463,7 @@ export class BowlingController {
     this.hitElvesThisThrow.clear();
     this.inGutter = false;
     this.gutterTime = 0;
+    this.ballResting = false;
     this.gutterRolling = false;
     this.jumpedGutter = false;
     this.targetBuildingSide = null;
@@ -623,6 +673,12 @@ export class BowlingController {
           const hitRadiusSq = hitRadius * hitRadius;
 
           for (const elf of this.elfManager.elves) {
+            // An elf already knocked over is still a body in the way: the ball shoves it along
+            // instead of rolling through it
+            if (elf.state === 'anim-fallen' && elf.root.visible) {
+              this.pushFallenElf(elf);
+              continue;
+            }
             if (this.hitElvesThisThrow.has(elf.index)) continue;
             if (elf.state !== 'standing' && elf.state !== 'waving' && elf.state !== 'dancing') continue;
 
@@ -639,9 +695,23 @@ export class BowlingController {
               this.elfManager.hitElf(elf, impactVel, null, this.lastLaunchPower);
               this.onPinHit(elf);
 
-              // Heavy bowling ball loses a tiny bit of speed & deflects slightly
-              this.vel.multiplyScalar(0.92);
-              this.vel.x -= sep.x * 0.65;
+              if (elf.state === 'shattered') {
+                // The elf burst apart: the ball ploughs on through the pieces
+                this.vel.multiplyScalar(0.94);
+              } else {
+                // Bounce: the ball gives up part of its speed along the line of contact, which turns it
+                // away from the elf, and the elf is sent sliding the other way
+                const into = this.vel.x * sep.x + this.vel.z * sep.z;
+                if (into > 0) {
+                  this.vel.x -= sep.x * into * BALL_BOUNCE_LOSS;
+                  this.vel.z -= sep.z * into * BALL_BOUNCE_LOSS;
+                  if (elf.state === 'anim-fallen') {
+                    elf.slideVel.x += sep.x * into * ELF_SHOVE_GAIN;
+                    elf.slideVel.z += sep.z * into * ELF_SHOVE_GAIN;
+                  }
+                }
+                this.vel.multiplyScalar(0.97);
+              }
             }
           }
         }
@@ -673,9 +743,17 @@ export class BowlingController {
         this.ball.position.y < -1.8 ||
         this.vel.lengthSq() < 0.25
       ) {
+        // A ball that ran out of speed on the lane stays where it stopped until the sweep bar clears it
+        this.ballResting =
+          !this.smashedBuildingThisThrow &&
+          !this.jumpedGutter &&
+          Math.abs(this.ball.position.x) < 2 &&
+          this.ball.position.z >= LANE_END_Z - 0.25 &&
+          this.ball.position.y > -0.3;
+        if (this.ballResting) this.vel.set(0, 0, 0);
         this.phase = 'settling';
         this.settleTimer = this.smashedBuildingThisThrow ? 2.1 : 1.65;
-        if (!this.smashedBuildingThisThrow) this.ball.visible = false;
+        if (!this.smashedBuildingThisThrow && !this.ballResting) this.ball.visible = false;
       }
       return;
     }
@@ -683,12 +761,12 @@ export class BowlingController {
     if (this.phase === 'settling') {
       // Keep rolling & bouncing the ball with physics if still visible (e.g. after smashing a building!)
       if (this.gutterRolling) this.stepGutterBall(dt);
-      else if (this.ball.visible) stepBallOnSnow(this.ball, this.vel, dt);
+      else if (this.ball.visible && !this.ballResting) stepBallOnSnow(this.ball, this.vel, dt);
 
       this.settleTimer -= dt;
       if (this.settleTimer <= 0) {
         this.phase = 'waiting';
-        if (!this.smashedBuildingThisThrow && !this.gutterRolling) this.ball.visible = false;
+        if (!this.smashedBuildingThisThrow && !this.gutterRolling && !this.ballResting) this.ball.visible = false;
         const standingNow = this.elfManager.getStandingCount();
         const pinsKnocked = Math.max(0, this.standingBeforeThrow - standingNow);
         this.onThrowSettled({

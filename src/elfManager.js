@@ -16,6 +16,9 @@ const ELF_RADIUS = 0.24;
 const PART_KNOCK_THRESHOLD = 9;
 // Slowest hit at which an elf knocked over by another elf can still topple the next one (see hitElf)
 const SECOND_CARRY_MIN_SPEED = 3.5;
+// A sliding fallen elf topples standing elves above this speed, passing on this multiple of its own
+const SLIDE_KNOCK_MIN_SPEED = 1.8;
+const SLIDE_KNOCK_TRANSFER = 1.9;
 const ELF_HEIGHT = 1.26;
 
 function getPinPositions(formation) {
@@ -1114,6 +1117,19 @@ export class ElfPinManager {
         if (elf.slideVel.lengthSq() > 0.002) {
           elf.root.position.addScaledVector(elf.slideVel, dt);
           elf.slideVel.multiplyScalar(Math.pow(0.06, dt));
+
+          // An elf shoved along by the ball bowls over any standing elf it slides into
+          if (elf.slideVel.lengthSq() > SLIDE_KNOCK_MIN_SPEED * SLIDE_KNOCK_MIN_SPEED) {
+            for (const other of this.elves) {
+              if (other.state !== 'standing' && other.state !== 'waving' && other.state !== 'dancing') continue;
+              const dx = other.root.position.x - elf.root.position.x;
+              const dz = other.root.position.z - elf.root.position.z;
+              if (dx * dx + dz * dz > (ELF_RADIUS * 1.9) ** 2) continue;
+              // Counts as the first link of a chain, so the elf it topples can carry on into its neighbours
+              this.hitElf(other, elf.slideVel.clone().multiplyScalar(SLIDE_KNOCK_TRANSFER), null, 0, 1);
+              elf.slideVel.multiplyScalar(0.7);
+            }
+          }
         }
         if (elf.root.position.z < LANE_END_Z - 0.8) {
           elf.root.position.y -= 4.5 * dt;
