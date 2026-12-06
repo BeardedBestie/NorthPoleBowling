@@ -119,3 +119,41 @@ test('loadRolls() tolerates bad input', () => {
   sc.loadRolls([NaN, 99, -4]);
   assert.deepEqual(sc.rolls, [0, 10, 0]);
 });
+
+// ---------------------------------------------------------------- Quick Bowl
+function playQuick(rolls) {
+  const sc = new BowlingScorecard(5);
+  for (const pins of rolls) sc.recordRoll(pins);
+  return sc;
+}
+
+test('Quick Bowl: 7 strikes are a perfect 150 over 5 frames', () => {
+  const sc = playQuick(Array(7).fill(10));
+  assert.equal(sc.gameOver, true);
+  assert.equal(sc.getFrames().length, 5);
+  assert.equal(sc.getTotalScore(), 150);
+  assert.equal(sc.maxScore, 150);
+  assert.deepEqual(sc.getStats(), { strikes: 7, spares: 0 });
+});
+
+test('Quick Bowl: an open 5th frame ends the game after 10 rolls', () => {
+  const sc = playQuick(Array(9).fill(4));
+  assert.equal(sc.gameOver, false);
+  sc.recordRoll(4);
+  assert.equal(sc.gameOver, true);
+  assert.equal(sc.getTotalScore(), 40);
+});
+
+test('Quick Bowl: a spare in the 5th frame earns one bonus roll', () => {
+  const sc = playQuick([...Array(8).fill(0), 6, 4]);
+  assert.equal(sc.gameOver, false);
+  const last = sc.recordRoll(7);
+  assert.equal(last.gameOver, true);
+  assert.equal(sc.getTotalScore(), 17);
+  assert.deepEqual(sc.getFrames()[4].symbols, ['6', '/', '7']);
+});
+
+test('an unknown frame count falls back to a full 10-frame game', () => {
+  assert.equal(new BowlingScorecard(7).totalFrames, 10);
+  assert.equal(new BowlingScorecard().totalFrames, 10);
+});

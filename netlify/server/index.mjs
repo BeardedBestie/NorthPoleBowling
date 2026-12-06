@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { getStore } from '@netlify/blobs';
 import { getWebSockets, onShutdown, upgradeWebSocket } from '@netlify/server';
-import { BowlingScorecard } from '../../src/bowlingScorecard.js';
+import { BowlingScorecard, FULL_GAME_FRAMES, QUICK_GAME_FRAMES, normalizeFrames } from '../../src/bowlingScorecard.js';
 import { createRateLimiter } from '../../server-lib/rateLimit.mjs';
 import {
   advanceTurnIfFrameComplete,
@@ -24,7 +24,8 @@ const GRACE_PERIOD_MS = 25_000;
 const EMPTY_ROOM_TTL_MS = 5 * 60 * 1000;
 const STALE_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
 const LEADERBOARD_STORE_NAME = 'north-pole-leaderboard';
-const LEADERBOARD_KEY = 'top-scores';
+// One board per match length. Full games keep the original key, so existing scores stay where they are.
+const LEADERBOARD_KEYS = { [FULL_GAME_FRAMES]: 'top-scores', [QUICK_GAME_FRAMES]: 'top-scores-quick' };
 const LEADERBOARD_LIMIT = 20;
 const LEADERBOARD_CACHE_TTL_MS = 10_000;
 const BLOBS_RETRY_COOLDOWN_MS = 30_000;
@@ -54,14 +55,24 @@ const socketSessions = new Map();
 const socketIps = new WeakMap();
 
 // Persistent leaderboard with graceful in-memory fallback when Blobs isn't configured locally
-let memoryLeaderboard = [];
+function createBoard(frames) {
+  return {
+    frames,
+    key: LEADERBOARD_KEYS[frames],
+    memory: [],
+    cache: null, // { entries, at }
+    // Entries accepted while Blobs was failing, saved with the next successful write
+    unsaved: [],
+    writeQueue: Promise.resolve()
+  };
+}
+const boards = {
+  [FULL_GAME_FRAMES]: createBoard(FULL_GAME_FRAMES),
+  [QUICK_GAME_FRAMES]: createBoard(QUICK_GAME_FRAMES)
+};
 let blobsStore = null;
 let blobsUnavailable = false; // no Blobs environment at all (local dev without Netlify)
 let blobsRetryAfter = 0; // a transient failure pauses Blobs use until this time
-let leaderboardWriteQueue = Promise.resolve();
-let leaderboardCache = null; // { entries, at }
-// Entries accepted while Blobs was failing, saved with the next successful write
-let unsavedEntries = [];
 
 function noteBlobsFailure(err, operation) {
   blobsStore = null;
@@ -117,26 +128,27 @@ function sortLeaderboard(entries) {
     .slice(0, LEADERBOARD_LIMIT);
 }
 
-function memoryLeaderboardResult() {
-  return { entries: sortLeaderboard(memoryLeaderboard), storage: 'memory' };
+function memoryLeaderboardResult(board) {
+  return { entries: sortLeaderboard(board.memory), storage: 'memory', frames: board.frames };
 }
 
-async function readLeaderboard() {
-  if (leaderboardCache && Date.now() - leaderboardCache.at < LEADERBOARD_CACHE_TTL_MS) {
-    return { entries: leaderboardCache.entries, storage: 'blobs' };
+async function readLeaderboard(frames = FULL_GAME_FRAMES) {
+  const board = boards[normalizeFrames(frames)];
+  if (board.cache && Date.now() - board.cache.at < LEADERBOARD_CACHE_TTL_MS) {
+    return { entries: board.cache.entries, storage: 'blobs', frames: board.frames };
   }
 
   const store = getLeaderboardStore();
-  if (!store) return memoryLeaderboardResult();
+  if (!store) return memoryLeaderboardResult(board);
   try {
-    const data = await store.get(LEADERBOARD_KEY, { type: 'json' });
+    const data = await store.get(board.key, { type: 'json' });
     const entries = Array.isArray(data) ? sortLeaderboard(data) : [];
-    memoryLeaderboard = entries;
-    leaderboardCache = { entries, at: Date.now() };
-    return { entries, storage: 'blobs' };
+    board.memory = entries;
+    board.cache = { entries, at: Date.now() };
+    return { entries, storage: 'blobs', frames: board.frames };
   } catch (err) {
     noteBlobsFailure(err, 'read');
-    return memoryLeaderboardResult();
+    return memoryLeaderboardResult(board);
   }
 }
 
@@ -145,9 +157,9 @@ async function readLeaderboard() {
  * ETag that was read, so two server instances saving at once never overwrite
  * each other; a lost race re-reads and tries again. Throws when Blobs fails.
  */
-async function writeLeaderboardToBlobs(store, candidates) {
+async function writeLeaderboardToBlobs(store, key, candidates) {
   for (let attempt = 1; attempt <= LEADERBOARD_WRITE_ATTEMPTS; attempt++) {
-    const current = await store.getWithMetadata(LEADERBOARD_KEY, { type: 'json' });
+    const current = await store.getWithMetadata(key, { type: 'json' });
     const entries = current && Array.isArray(current.data) ? sortLeaderboard(current.data) : [];
     const merged = sortLeaderboard([...entries, ...candidates]);
 
@@ -156,13 +168,15 @@ async function writeLeaderboardToBlobs(store, candidates) {
     if (!candidates.some((c) => mergedIds.has(c.id))) return entries;
 
     const condition = current && current.etag ? { onlyIfMatch: current.etag } : { onlyIfNew: true };
-    const result = await store.setJSON(LEADERBOARD_KEY, merged, condition);
+    const result = await store.setJSON(key, merged, condition);
     if (result.modified) return merged;
   }
   throw new Error(`Leaderboard changed during all ${LEADERBOARD_WRITE_ATTEMPTS} write attempts`);
 }
 
-function enqueueLeaderboardWrite(newEntries) {
+function enqueueLeaderboardWrite(newEntries, frames = FULL_GAME_FRAMES) {
+  const board = boards[normalizeFrames(frames)];
+  const maxScore = board.frames * 30;
   const task = async () => {
     const valid = newEntries.filter(
       (e) =>
@@ -171,33 +185,33 @@ function enqueueLeaderboardWrite(newEntries) {
         e.playerName.length >= 1 &&
         Number.isInteger(e.score) &&
         e.score >= 0 &&
-        e.score <= 300
+        e.score <= maxScore
     );
-    if (valid.length === 0) return readLeaderboard();
+    if (valid.length === 0) return readLeaderboard(board.frames);
 
-    const candidates = [...unsavedEntries, ...valid];
+    const candidates = [...board.unsaved, ...valid];
     const store = getLeaderboardStore();
     if (store) {
       try {
-        const entries = await writeLeaderboardToBlobs(store, candidates);
-        unsavedEntries = [];
-        memoryLeaderboard = entries;
-        leaderboardCache = { entries, at: Date.now() };
-        return { entries, storage: 'blobs' };
+        const entries = await writeLeaderboardToBlobs(store, board.key, candidates);
+        board.unsaved = [];
+        board.memory = entries;
+        board.cache = { entries, at: Date.now() };
+        return { entries, storage: 'blobs', frames: board.frames };
       } catch (err) {
         noteBlobsFailure(err, 'write');
       }
     }
 
     // Blobs is unavailable: keep the scores in memory and save them with the next good write
-    leaderboardCache = null;
-    if (!blobsUnavailable) unsavedEntries = candidates.slice(-MAX_UNSAVED_ENTRIES);
-    memoryLeaderboard = sortLeaderboard([...memoryLeaderboard, ...valid]);
-    return { entries: memoryLeaderboard, storage: 'memory' };
+    board.cache = null;
+    if (!blobsUnavailable) board.unsaved = candidates.slice(-MAX_UNSAVED_ENTRIES);
+    board.memory = sortLeaderboard([...board.memory, ...valid]);
+    return { entries: board.memory, storage: 'memory', frames: board.frames };
   };
 
-  const next = leaderboardWriteQueue.then(task, task);
-  leaderboardWriteQueue = next.catch(() => {});
+  const next = board.writeQueue.then(task, task);
+  board.writeQueue = next.catch(() => {});
   return next;
 }
 
@@ -270,6 +284,7 @@ function serializeRoom(room) {
     standingPins: [...room.standingPins],
     smashedBuildings: { ...room.smashedBuildings },
     crude: room.crude !== false,
+    frames: room.frames,
     graceDeadline: room.graceDeadline,
     maxPlayers: MAX_PLAYERS,
     minPlayers: MIN_PLAYERS,
@@ -366,16 +381,17 @@ async function finishMatch(room) {
   const entriesToRecord = rankings.map((r) => ({
     id: crypto.randomUUID(),
     playerName: sanitizeName(r.name),
-    score: Math.max(0, Math.min(300, Math.round(r.score))),
+    score: Math.max(0, Math.min(room.frames * 30, Math.round(r.score))),
     mode: 'multiplayer',
-    strikes: Math.max(0, Math.min(12, Math.round(r.strikes))),
-    spares: Math.max(0, Math.min(10, Math.round(r.spares))),
+    frames: room.frames,
+    strikes: Math.max(0, Math.min(room.frames + 2, Math.round(r.strikes))),
+    spares: Math.max(0, Math.min(room.frames, Math.round(r.spares))),
     date: nowIso
   }));
 
   let leaderboardUpdated = false;
   try {
-    await enqueueLeaderboardWrite(entriesToRecord);
+    await enqueueLeaderboardWrite(entriesToRecord, room.frames);
     leaderboardUpdated = true;
   } catch {
     leaderboardUpdated = false;
@@ -421,12 +437,12 @@ function forfeitCurrentFrameRolls(player) {
   const sc = player.scorecard;
   if (sc.gameOver) return;
   const startFrame = sc.frameIndex;
-  // Record 0-pin rolls until this frame completes (or gameOver in frame 10)
+  // Record 0-pin rolls until this frame completes (or gameOver in the final frame)
   let safety = 0;
   while (!sc.gameOver && safety < 4) {
     sc.recordRoll(0, true);
     safety++;
-    if (startFrame < 9 && sc.frameIndex !== startFrame) break;
+    if (startFrame < sc.lastFrame && sc.frameIndex !== startFrame) break;
   }
 }
 
@@ -666,6 +682,8 @@ async function handleWsMessage(socket, rawData) {
       const reconnectToken = crypto.randomBytes(16).toString('hex');
       const name = sanitizeName(msg.name, 'Player 1');
       const now = Date.now();
+      // Match length is the host's choice. Clients from before Quick Bowl send nothing and get a full game.
+      const frames = normalizeFrames(msg.frames);
 
       const player = {
         id: playerId,
@@ -675,7 +693,7 @@ async function handleWsMessage(socket, rawData) {
         connected: true,
         disconnectedAt: null,
         socket,
-        scorecard: new BowlingScorecard(),
+        scorecard: new BowlingScorecard(frames),
         rematchVote: false,
         consecutiveGutters: 0,
         lastAimAt: 0
@@ -687,6 +705,7 @@ async function handleWsMessage(socket, rawData) {
         hostId: playerId,
         // Host's choice when creating the room: off means no blood, farts or toilet humour for anyone in it
         crude: msg.crude !== false,
+        frames,
         players: [player],
         activePlayerIndex: 0,
         turnState: 'aiming',
@@ -742,7 +761,7 @@ async function handleWsMessage(socket, rawData) {
         connected: true,
         disconnectedAt: null,
         socket,
-        scorecard: new BowlingScorecard(),
+        scorecard: new BowlingScorecard(room.frames),
         rematchVote: false,
         consecutiveGutters: 0,
         lastAimAt: 0
@@ -1129,9 +1148,13 @@ async function handleSoloScoreSubmission(req, context) {
   }
 
   // The score is never taken from the client: it is recomputed from the rolls
-  const totals = scoreCompletedGame(body.rolls);
+  if (body.frames !== undefined && body.frames !== FULL_GAME_FRAMES && body.frames !== QUICK_GAME_FRAMES) {
+    return jsonResponse({ error: 'Match type must be 5 or 10 frames.' }, 400);
+  }
+  const frames = normalizeFrames(body.frames);
+  const totals = scoreCompletedGame(body.rolls, frames);
   if (!totals) {
-    return jsonResponse({ error: 'Rolls must describe one complete 10-frame game.' }, 400);
+    return jsonResponse({ error: `Rolls must describe one complete ${frames}-frame game.` }, 400);
   }
 
   issuer.consume(session);
@@ -1141,12 +1164,13 @@ async function handleSoloScoreSubmission(req, context) {
     playerName,
     score: totals.score,
     mode: 'solo',
+    frames,
     strikes: totals.strikes,
     spares: totals.spares,
     date: new Date().toISOString()
   };
 
-  const result = await enqueueLeaderboardWrite([entry]);
+  const result = await enqueueLeaderboardWrite([entry], frames);
   const rank = result.entries.findIndex((e) => e.id === entry.id) + 1;
   return jsonResponse({ entry, rank: rank || null, ...result }, 201);
 }
@@ -1203,7 +1227,7 @@ export default async (req, context) => {
 
   if (pathname === '/api/leaderboard') {
     if (req.method === 'GET') {
-      const data = await readLeaderboard();
+      const data = await readLeaderboard(url.searchParams.get('frames'));
       return jsonResponse(data);
     }
 
@@ -1232,6 +1256,7 @@ export default async (req, context) => {
       playerCount: room.players.length,
       connectedCount,
       crude: room.crude !== false,
+      frames: room.frames,
       maxPlayers: MAX_PLAYERS,
       canJoin: room.status === 'lobby' && room.players.length < MAX_PLAYERS
     });

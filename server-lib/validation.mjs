@@ -1,4 +1,4 @@
-import { BowlingScorecard } from '../src/bowlingScorecard.js';
+import { BowlingScorecard, FULL_GAME_FRAMES } from '../src/bowlingScorecard.js';
 
 const NAME_MAX_LENGTH = 16;
 const BLOCKED_NAME_REPLACEMENT = 'Bowler';
@@ -61,13 +61,13 @@ export function sanitizeName(raw, fallback = 'Bowler') {
 /**
  * Replays a finished solo game roll by roll and returns the totals the server
  * will record. Returns null unless the rolls describe exactly one legal,
- * complete 10-frame game.
+ * complete game of the given length (10 frames, or 5 for a Quick Bowl).
  */
-export function scoreCompletedGame(rolls) {
-  // A complete game is 11 rolls (nine strikes and an open tenth) to 21 rolls
-  if (!Array.isArray(rolls) || rolls.length < 11 || rolls.length > 21) return null;
+export function scoreCompletedGame(rolls, frames = FULL_GAME_FRAMES) {
+  // A complete game runs from all strikes and an open final frame (frames + 1 rolls) to 2 * frames + 1 rolls
+  if (!Array.isArray(rolls) || rolls.length < frames + 1 || rolls.length > frames * 2 + 1) return null;
 
-  const scorecard = new BowlingScorecard();
+  const scorecard = new BowlingScorecard(frames);
   for (const pins of rolls) {
     if (scorecard.gameOver) return null;
     if (!Number.isInteger(pins) || pins < 0 || pins > scorecard.pinsStanding) return null;

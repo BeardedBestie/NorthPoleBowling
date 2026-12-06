@@ -4,7 +4,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { buildAlleyScene, PIN_DECK_Z } from './alleyScene.js';
 import { ElfPinManager } from './elfManager.js';
 import { BowlingController } from './bowlingController.js';
-import { BowlingScorecard } from './bowlingScorecard.js';
+import { BowlingScorecard, QUICK_GAME_FRAMES, normalizeFrames } from './bowlingScorecard.js';
 import { CartoonBloodManager, CelebrationManager, FartCloudManager } from './effects.js';
 import { WorldPropsManager } from './worldProps.js';
 import { MultiplayerClient } from './multiplayerClient.js';
@@ -331,13 +331,18 @@ function showToast(message, durationMs = 7000) {
   toastTimer = setTimeout(() => toast.classList.add('hidden'), durationMs);
 }
 
+// Match Type: Quick Bowl (5 frames) or Full Game (10). Chosen in the game mode dialog; applies to the next
+// local game or the next online room created. In an online room the host's choice applies to everyone.
+let matchFrames = normalizeFrames(localStorage.getItem('npb_match_frames'), QUICK_GAME_FRAMES);
+
 function createLocalPlayer(name) {
-  return { name, bumpers: false, consecutiveGutters: 0, scorecard: new BowlingScorecard() };
+  return { name, bumpers: false, consecutiveGutters: 0, scorecard: new BowlingScorecard(matchFrames) };
 }
 
 function resetLocalScores() {
   for (const p of players) {
-    p.scorecard.reset();
+    // A fresh card, so a game started after switching Match Type gets the new length
+    p.scorecard = new BowlingScorecard(matchFrames);
     p.consecutiveGutters = 0;
   }
   activePlayerIdx = 0;
@@ -367,6 +372,33 @@ let lastGraceSecRendered = -1;
 let soloScoreSubmitted = false;
 let leaderboardEntries = [];
 let leaderboardFilter = 'all';
+
+let leaderboardFrames = matchFrames;
+
+function matchTypeName(frames) {
+  return frames === QUICK_GAME_FRAMES ? 'Quick Bowl' : 'Full Game';
+}
+
+function setMatchFrames(frames) {
+  matchFrames = normalizeFrames(frames, QUICK_GAME_FRAMES);
+  localStorage.setItem('npb_match_frames', String(matchFrames));
+  syncMatchTypeUI();
+}
+
+function syncMatchTypeUI() {
+  const sw = document.getElementById('match-type-switch');
+  sw.dataset.frames = String(matchFrames);
+  sw.querySelectorAll('.match-type-opt').forEach((opt) => {
+    opt.setAttribute('aria-checked', String(Number(opt.dataset.frames) === matchFrames));
+  });
+  document.getElementById('mode-solo-desc').textContent =
+    matchFrames === QUICK_GAME_FRAMES ? 'Quick 5-frame single-player bowling' : 'Classic 10-frame single-player bowling';
+}
+
+/** The length of the game being played or shown right now. */
+function currentGameFrames() {
+  return players[0] ? players[0].scorecard.totalFrames : matchFrames;
+}
 
 function isOnlineMode() {
   return gameMode === 'online' && mpClient.isInRoom();
@@ -569,7 +601,7 @@ function syncPlayersFromOnlineRoom(room) {
   applyCrudeness();
   players.length = 0;
   for (const rp of room.players) {
-    const sc = new BowlingScorecard();
+    const sc = new BowlingScorecard(room.frames);
     sc.loadRolls(rp.scorecard?.rolls || []);
     players.push({
       id: rp.id,
@@ -610,6 +642,7 @@ function renderLobbyModal(room) {
   } else {
     lobbyStatusText.textContent = `${connectedCount}/${room.maxPlayers} bowlers ready — Waiting for ${hostPlayer ? hostPlayer.name : 'the host'} to start!`;
   }
+  lobbyStatusText.textContent += ` · ${matchTypeName(room.frames)} (${room.frames} frames)`;
   if (room.crude === false) lobbyStatusText.textContent += ' · Family-friendly room: crudeness is off.';
 
   lobbyPlayersList.innerHTML = '';
@@ -930,7 +963,7 @@ function renderLeaderboardRows() {
     : leaderboardEntries.filter((e) => e.mode === leaderboardFilter);
 
   if (filtered.length === 0) {
-    leaderboardListEl.innerHTML = `<div class="lb-empty">No ${leaderboardFilter === 'all' ? '' : leaderboardFilter + ' '}scores yet! Finish a 10-frame game to claim #1!</div>`;
+    leaderboardListEl.innerHTML = `<div class="lb-empty">No ${leaderboardFilter === 'all' ? '' : leaderboardFilter + ' '}scores yet! Finish a ${matchTypeName(leaderboardFrames)} to claim #1!</div>`;
     return;
   }
 
@@ -976,11 +1009,17 @@ function renderLeaderboardRows() {
   });
 }
 
-async function openLeaderboardModal() {
+async function openLeaderboardModal(frames = leaderboardFrames) {
+  leaderboardFrames = normalizeFrames(frames, QUICK_GAME_FRAMES);
+  document.querySelectorAll('#lb-board-tabs .lb-tab').forEach((t) => {
+    t.classList.toggle('active', Number(t.dataset.lbFrames) === leaderboardFrames);
+  });
   leaderboardModal.classList.remove('hidden');
   leaderboardListEl.innerHTML = '<div class="lb-empty">Loading North Pole Leaderboard...</div>';
+  const requested = leaderboardFrames;
   try {
-    const data = await mpClient.fetchLeaderboard();
+    const data = await mpClient.fetchLeaderboard(requested);
+    if (requested !== leaderboardFrames) return; // another board was picked while this one loaded
     leaderboardEntries = Array.isArray(data.entries) ? data.entries : [];
     renderLeaderboardRows();
   } catch {
@@ -1042,7 +1081,7 @@ async function checkRoomCodePreview(code) {
     if (seq !== roomCheckSeq) return;
     if (info.exists) {
       if (info.canJoin) {
-        onlineCodeStatus.textContent = `✓ Room ${info.code} ready · ${info.playerCount}/${info.maxPlayers} players in lobby${info.crude === false ? ' · family-friendly' : ''}`;
+        onlineCodeStatus.textContent = `✓ Room ${info.code} ready · ${info.playerCount}/${info.maxPlayers} players in lobby · ${matchTypeName(info.frames)} (${info.frames})${info.crude === false ? ' · family-friendly' : ''}`;
         onlineCodeStatus.className = 'online-code-status ok';
       } else if (info.status !== 'lobby') {
         onlineCodeStatus.textContent = `Room ${info.code} is already in progress.`;
@@ -1132,7 +1171,7 @@ function markUserActivity() {
 
 function buildFrameCell(f, idx, scorecard) {
   const cell = document.createElement('div');
-  cell.className = 'frame-cell' + (idx === 9 ? ' frame-10' : '') + (idx === scorecard.frameIndex && !scorecard.gameOver ? ' active-frame' : '');
+  cell.className = 'frame-cell' + (idx === scorecard.lastFrame ? ' frame-10' : '') + (idx === scorecard.frameIndex && !scorecard.gameOver ? ' active-frame' : '');
 
   const num = document.createElement('div');
   num.className = 'frame-num';
@@ -1165,7 +1204,7 @@ function buildFrameCell(f, idx, scorecard) {
  */
 function scrollFramesToCurrent(scorecard) {
   if (framesGrid.scrollWidth <= framesGrid.clientWidth) return;
-  const currentIdx = Math.min(9, scorecard.frameIndex);
+  const currentIdx = Math.min(scorecard.lastFrame, scorecard.frameIndex);
   const current = framesGrid.children[currentIdx];
   if (!current) return;
   const right = current.offsetLeft + current.offsetWidth;
@@ -1197,6 +1236,7 @@ function renderScoreReview() {
 
     const grid = document.createElement('div');
     grid.className = 'score-review-frames';
+    grid.style.setProperty('--frame-count', String(p.scorecard.totalFrames - 1));
     p.scorecard.getFrames().forEach((f, idx) => grid.appendChild(buildFrameCell(f, idx, p.scorecard)));
     block.appendChild(grid);
     scoreReviewList.appendChild(block);
@@ -1266,7 +1306,7 @@ function renderScorecard() {
         if (online) {
           const frameSpan = document.createElement('span');
           frameSpan.className = 'tab-frame-tag';
-          frameSpan.textContent = p.scorecard.gameOver ? 'FIN' : `F${Math.min(10, p.scorecard.frameIndex + 1)}`;
+          frameSpan.textContent = p.scorecard.gameOver ? 'FIN' : `F${Math.min(p.scorecard.totalFrames, p.scorecard.frameIndex + 1)}`;
           pill.appendChild(frameSpan);
         }
 
@@ -2013,6 +2053,23 @@ function wireUI() {
     showStatus('Lane mopped spotless!');
   });
 
+  // Match Type switch in the game mode dialog
+  syncMatchTypeUI();
+  document.querySelectorAll('#match-type-switch .match-type-opt').forEach((opt) => {
+    opt.addEventListener('click', () => setMatchFrames(Number(opt.dataset.frames)));
+  });
+
+  // One-time welcome screen. Closing it is a tap, which is what lets the title music start.
+  const welcomeModal = document.getElementById('welcome-modal');
+  if (localStorage.getItem('npb_welcome_seen') !== 'true') welcomeModal.classList.remove('hidden');
+  document.getElementById('btn-welcome-ok').addEventListener('click', () => {
+    localStorage.setItem('npb_welcome_seen', 'true');
+    welcomeModal.classList.add('hidden');
+  });
+  document.getElementById('btn-welcome-credits').addEventListener('click', () => {
+    creditsModal.classList.remove('hidden');
+  });
+
   // Credits Modal from Settings
   // Tap or click the scorecard to review the whole game at a readable size
   const closeScoreReview = () => scoreReviewModal.classList.add('hidden');
@@ -2095,12 +2152,12 @@ function wireUI() {
 
   btnSplashLeaderboard.addEventListener('click', () => {
     markUserActivity();
-    void openLeaderboardModal();
+    void openLeaderboardModal(inSplash ? matchFrames : currentGameFrames());
   });
 
   btnHudLeaderboard.addEventListener('click', () => {
     markUserActivity();
-    void openLeaderboardModal();
+    void openLeaderboardModal(inSplash ? matchFrames : currentGameFrames());
   });
 
   // Mode Selector Modal
@@ -2138,7 +2195,7 @@ function wireUI() {
 
   btnModeLeaderboard.addEventListener('click', () => {
     modeSelectModal.classList.add('hidden');
-    void openLeaderboardModal();
+    void openLeaderboardModal(inSplash ? matchFrames : currentGameFrames());
   });
 
   // Online Entry (Create / Join) Modal
@@ -2178,7 +2235,7 @@ function wireUI() {
 
     if (onlineEntryAction === 'create') {
       btnOnlineSubmit.disabled = true;
-      mpClient.createRoom(name, bumpers, crudePref);
+      mpClient.createRoom(name, bumpers, crudePref, matchFrames);
     } else {
       const code = onlineCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
       if (code.length < 4) {
@@ -2234,6 +2291,9 @@ function wireUI() {
     if (e.target === leaderboardModal) closeLeaderboard();
   });
   btnLbRefresh.addEventListener('click', () => void openLeaderboardModal());
+  document.querySelectorAll('#lb-board-tabs .lb-tab').forEach((tab) => {
+    tab.addEventListener('click', () => void openLeaderboardModal(Number(tab.dataset.lbFrames)));
+  });
   lbFilterTabs.querySelectorAll('.lb-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       leaderboardFilter = tab.dataset.lbFilter || 'all';
@@ -2266,7 +2326,8 @@ function wireUI() {
     try {
       const res = await mpClient.submitSoloScore({
         playerName: rawName,
-        rolls: players[0].scorecard.rolls
+        rolls: players[0].scorecard.rolls,
+        frames: players[0].scorecard.totalFrames
       });
       soloScoreSubmitted = true;
       btnSoloLbSave.textContent = 'Saved!';
@@ -2324,7 +2385,7 @@ function wireUI() {
   });
 
   btnGameoverLeaderboard.addEventListener('click', () => {
-    void openLeaderboardModal();
+    void openLeaderboardModal(inSplash ? matchFrames : currentGameFrames());
   });
 
   const closePlayersModal = () => {

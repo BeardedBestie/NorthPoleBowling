@@ -281,3 +281,10 @@ test('the rate limiter forgets idle keys instead of growing without bound', () =
   limiter.allow('late', 5_000);
   assert.equal(limiter.size, 1);
 });
+
+test('scoreCompletedGame scores a 5-frame Quick Bowl and rejects the wrong length', () => {
+  assert.deepEqual(scoreCompletedGame(Array(7).fill(10), 5), { score: 150, strikes: 7, spares: 0 });
+  assert.deepEqual(scoreCompletedGame(Array(10).fill(0), 5), { score: 0, strikes: 0, spares: 0 });
+  assert.equal(scoreCompletedGame(Array(12).fill(10), 5), null, 'a full game is not a Quick Bowl');
+  assert.equal(scoreCompletedGame(Array(7).fill(10), 10), null, 'a Quick Bowl is not a full game');
+});
