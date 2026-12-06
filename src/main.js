@@ -465,10 +465,38 @@ function setUrlRoomCode(code) {
   }
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** An icon from the sprite in index.html: 'i-<name>' is a Lucide UI icon, 'x-<name>' a coloured Christmas one. */
+function createIcon(id) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', id.startsWith('x-') ? 'ico ico-x' : 'ico');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#${id}`);
+  svg.appendChild(use);
+  return svg;
+}
+
+/** Sets an element to an icon followed by text. Does nothing if it already shows exactly that. */
+function setIconText(el, iconId, text) {
+  if (!el) return;
+  const key = `${iconId}|${text}`;
+  if (el.dataset.iconText === key && el.childNodes.length > 0) return;
+  el.dataset.iconText = key;
+  const label = document.createElement('span');
+  label.textContent = text;
+  el.replaceChildren(createIcon(iconId), label);
+}
+
 async function copyInviteLink(code, buttonEl) {
   if (!code) return;
   const link = getRoomInviteUrl(code);
-  const originalText = buttonEl ? buttonEl.textContent : '';
+  const originalNodes = buttonEl ? Array.from(buttonEl.childNodes) : [];
+  const restore = () => {
+    delete buttonEl.dataset.iconText;
+    buttonEl.replaceChildren(...originalNodes);
+  };
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(link);
@@ -481,16 +509,16 @@ async function copyInviteLink(code, buttonEl) {
       document.body.removeChild(ta);
     }
     if (buttonEl) {
-      buttonEl.textContent = '✓ Copied!';
+      setIconText(buttonEl, 'i-check', buttonEl.id === 'btn-mp-copy-hud' ? '' : 'Copied!');
       setTimeout(() => {
-        buttonEl.textContent = originalText;
+        restore();
       }, 1800);
     }
   } catch {
     if (buttonEl) {
       buttonEl.textContent = code;
       setTimeout(() => {
-        buttonEl.textContent = originalText;
+        restore();
       }, 1800);
     }
   }
@@ -543,7 +571,7 @@ function updateOnlineTurnBanner() {
 
   if (onlineConnectionStatus === 'reconnecting') {
     mpTurnBanner.classList.add('warning');
-    mpTurnBanner.textContent = '🔄 Reconnecting to Santa\'s Lanes...';
+    setIconText(mpTurnBanner, 'i-refresh-cw', 'Reconnecting to Santa\'s Lanes...');
     return;
   }
 
@@ -560,20 +588,20 @@ function updateOnlineTurnBanner() {
     const secs = Math.max(0, Math.ceil((room.graceDeadline - Date.now()) / 1000));
     lastGraceSecRendered = secs;
     mpTurnBanner.classList.add('warning');
-    mpTurnBanner.textContent = `⚠️ ${active.name} disconnected — forfeiting turn in ${secs}s...`;
+    setIconText(mpTurnBanner, 'i-triangle-alert', `${active.name} disconnected — forfeiting turn in ${secs}s...`);
     return;
   }
 
   if (mpClient.isMyTurn()) {
     mpTurnBanner.classList.add('your-turn');
-    mpTurnBanner.textContent = `🎳 YOUR TURN — Frame ${frameNum}, Roll ${rollNum}`;
+    setIconText(mpTurnBanner, 'x-candy-cane', `YOUR TURN — Frame ${frameNum}, Roll ${rollNum}`);
   } else {
     let phaseHint = '';
     if (bowling) {
       if (bowling.phase === 'power') phaseHint = ' · Setting power';
       else if (bowling.phase === 'rolling' || bowling.phase === 'settling') phaseHint = ' · Rolling!';
     }
-    mpTurnBanner.textContent = `👀 Watching ${active.name}'s turn — Frame ${frameNum}, Roll ${rollNum}${phaseHint}`;
+    setIconText(mpTurnBanner, 'i-eye', `Watching ${active.name}'s turn — Frame ${frameNum}, Roll ${rollNum}${phaseHint}`);
   }
 }
 
@@ -703,7 +731,7 @@ function renderLobbyModal(room) {
   if (isHost && room.status === 'lobby') {
     btnLobbyStart.style.display = '';
     btnLobbyStart.disabled = connectedCount < room.minPlayers || connectedCount > room.maxPlayers;
-    btnLobbyStart.textContent = connectedCount < room.minPlayers ? `Need ${room.minPlayers}+ Players` : 'Start Match!';
+    setIconText(btnLobbyStart, 'i-play', connectedCount < room.minPlayers ? `Need ${room.minPlayers}+ Players` : 'Start Match!');
   } else {
     btnLobbyStart.style.display = 'none';
   }
@@ -879,15 +907,14 @@ function showOnlineGameOverModal(msg) {
   const tied = rankings.length > 1 && rankings[1].score === topScore;
 
   if (tied) {
-    gameoverTitle.textContent = '🏆 It\'s a Tie!';
+    setIconText(gameoverTitle, 'i-trophy', 'It\'s a Tie!');
     gameoverSubtitle.textContent = `Top online score: ${topScore} points!`;
   } else {
-    gameoverTitle.textContent = `🏆 ${rankings[0]?.name || 'Bowler'} Wins!`;
+    setIconText(gameoverTitle, 'i-trophy', `${rankings[0]?.name || 'Bowler'} Wins!`);
     gameoverSubtitle.textContent = `Champion of Room ${room?.code || ''} with ${topScore} points!`;
   }
 
   gameoverScoresEl.innerHTML = '';
-  const medals = ['🥇 ', '🥈 ', '🥉 '];
   rankings.forEach((r, idx) => {
     const row = document.createElement('div');
     row.className = 'gameover-row' + (idx === 0 ? ' winner' : '');
@@ -895,7 +922,13 @@ function showOnlineGameOverModal(msg) {
     const nameEl = document.createElement('span');
     nameEl.className = 'gameover-name';
     const isMe = r.id === mpClient.playerId;
-    nameEl.textContent = `${medals[idx] || `${idx + 1}. `}${r.name}${isMe ? ' (You)' : ''}`;
+    const placeName = `${r.name}${isMe ? ' (You)' : ''}`;
+    if (idx < 3) {
+      setIconText(nameEl, 'i-medal', placeName);
+      nameEl.classList.add(`medal-${idx + 1}`);
+    } else {
+      nameEl.textContent = `${idx + 1}. ${placeName}`;
+    }
 
     const metaEl = document.createElement('div');
     metaEl.className = 'gameover-row-meta';
@@ -917,7 +950,7 @@ function showOnlineGameOverModal(msg) {
   gameoverMpStatus.classList.remove('hidden');
   updateOnlineRematchUI(room);
 
-  btnGameoverPlayers.textContent = 'Leave Room';
+  setIconText(btnGameoverPlayers, 'i-log-out', 'Leave Room');
   gameoverModal.classList.remove('hidden');
 }
 
@@ -930,17 +963,17 @@ function updateOnlineRematchUI(room) {
 
   gameoverMpStatus.textContent =
     connected.length < 2
-      ? '🏆 Scores recorded to the North Pole Leaderboard! Waiting for another player to rematch.'
-      : `🏆 Scores recorded to the North Pole Leaderboard! Rematch votes: ${votes}/${connected.length}`;
+      ? 'Scores recorded to the North Pole Leaderboard! Waiting for another player to rematch.'
+      : `Scores recorded to the North Pole Leaderboard! Rematch votes: ${votes}/${connected.length}`;
 
   if (connected.length < 2) {
-    btnGameoverAgain.textContent = 'Need 2+ Players';
+    setIconText(btnGameoverAgain, 'i-rotate-ccw', 'Need 2+ Players');
     btnGameoverAgain.disabled = true;
   } else if (myVoted) {
-    btnGameoverAgain.textContent = `Voted Rematch (${votes}/${connected.length})`;
+    setIconText(btnGameoverAgain, 'i-rotate-ccw', `Voted Rematch (${votes}/${connected.length})`);
     btnGameoverAgain.disabled = true;
   } else {
-    btnGameoverAgain.textContent = 'Play Again (Rematch)';
+    setIconText(btnGameoverAgain, 'i-rotate-ccw', 'Play Again (Rematch)');
     btnGameoverAgain.disabled = false;
   }
 }
@@ -968,14 +1001,19 @@ function renderLeaderboardRows() {
   }
 
   leaderboardListEl.innerHTML = '';
-  const medals = ['🥇', '🥈', '🥉'];
   filtered.forEach((entry, idx) => {
     const row = document.createElement('div');
     row.className = 'lb-row' + (idx < 3 ? ' top-3' : '');
 
     const rankEl = document.createElement('div');
     rankEl.className = 'lb-rank';
-    rankEl.textContent = medals[idx] || `#${idx + 1}`;
+    if (idx < 3) {
+      rankEl.classList.add(`medal-${idx + 1}`);
+      rankEl.title = `#${idx + 1}`;
+      rankEl.appendChild(createIcon('i-medal'));
+    } else {
+      rankEl.textContent = `#${idx + 1}`;
+    }
 
     const playerEl = document.createElement('div');
     playerEl.className = 'lb-player';
@@ -1040,13 +1078,13 @@ function openOnlineEntry(action, prefillCode = '') {
   }
 
   if (action === 'create') {
-    onlineEntryTitle.textContent = '🌐 Create Private Room';
+    setIconText(onlineEntryTitle, 'x-snow-globe', 'Create Private Room');
     onlineEntrySub.textContent = 'Start a 2–4 player online room and share the invite link.';
     onlineCodeRow.classList.add('hidden');
     onlineCrudeRow.classList.remove('hidden');
     btnOnlineSubmit.textContent = 'Create Room';
   } else {
-    onlineEntryTitle.textContent = '🔑 Join Online Room';
+    setIconText(onlineEntryTitle, 'x-gift', 'Join Online Room');
     onlineEntrySub.textContent = 'Enter a room code and your display name to join the lane.';
     onlineCodeRow.classList.remove('hidden');
     onlineCrudeRow.classList.add('hidden');
@@ -1081,7 +1119,7 @@ async function checkRoomCodePreview(code) {
     if (seq !== roomCheckSeq) return;
     if (info.exists) {
       if (info.canJoin) {
-        onlineCodeStatus.textContent = `✓ Room ${info.code} ready · ${info.playerCount}/${info.maxPlayers} players in lobby · ${matchTypeName(info.frames)} (${info.frames})${info.crude === false ? ' · family-friendly' : ''}`;
+        onlineCodeStatus.textContent = `Room ${info.code} ready · ${info.playerCount}/${info.maxPlayers} players in lobby · ${matchTypeName(info.frames)} (${info.frames})${info.crude === false ? ' · family-friendly' : ''}`;
         onlineCodeStatus.className = 'online-code-status ok';
       } else if (info.status !== 'lobby') {
         onlineCodeStatus.textContent = `Room ${info.code} is already in progress.`;
@@ -1298,9 +1336,9 @@ function renderScorecard() {
           (isOffline ? ' offline' : '');
 
         const labelSpan = document.createElement('span');
-        const prefix = online && p.isHost ? '👑 ' : '';
         const suffix = online && p.id === mpClient.playerId ? ' (You)' : '';
-        labelSpan.textContent = `${prefix}${p.name}${suffix}`;
+        if (online && p.isHost) setIconText(labelSpan, 'i-crown', `${p.name}${suffix}`);
+        else labelSpan.textContent = `${p.name}${suffix}`;
         pill.appendChild(labelSpan);
 
         if (online) {
@@ -1492,13 +1530,13 @@ function showGameOverModal() {
   const tied = ranked.length > 1 && ranked[1].scorecard.getTotalScore() === topScore;
 
   if (ranked.length === 1) {
-    gameoverTitle.textContent = '🎄 Final Score!';
+    setIconText(gameoverTitle, 'x-north-star', 'Final Score!');
     gameoverSubtitle.textContent = `${ranked[0].name} finished with ${topScore} points!`;
   } else if (tied) {
-    gameoverTitle.textContent = '🏆 It\'s a Tie!';
+    setIconText(gameoverTitle, 'i-trophy', 'It\'s a Tie!');
     gameoverSubtitle.textContent = `Top score: ${topScore} points!`;
   } else {
-    gameoverTitle.textContent = `🏆 ${ranked[0].name} Wins!`;
+    setIconText(gameoverTitle, 'i-trophy', `${ranked[0].name} Wins!`);
     gameoverSubtitle.textContent = `Champion of Santa's Lanes with ${topScore} points!`;
   }
 
@@ -1508,7 +1546,8 @@ function showGameOverModal() {
     row.className = 'gameover-row' + (idx === 0 ? ' winner' : '');
     const nameEl = document.createElement('span');
     nameEl.className = 'gameover-name';
-    nameEl.textContent = `${idx === 0 ? '🏆 ' : `${idx + 1}. `}${p.name}`;
+    if (idx === 0) setIconText(nameEl, 'i-trophy', p.name);
+    else nameEl.textContent = `${idx + 1}. ${p.name}`;
 
     const metaEl = document.createElement('div');
     metaEl.className = 'gameover-row-meta';
@@ -1528,8 +1567,8 @@ function showGameOverModal() {
   });
 
   gameoverMpStatus.classList.add('hidden');
-  btnGameoverPlayers.textContent = 'Change Mode';
-  btnGameoverAgain.textContent = 'Play Again!';
+  setIconText(btnGameoverPlayers, 'i-users', 'Change Mode');
+  setIconText(btnGameoverAgain, 'i-rotate-ccw', 'Play Again!');
   btnGameoverAgain.disabled = false;
 
   // Allow solo games to submit to persistent North Pole Leaderboard
@@ -2339,8 +2378,8 @@ function wireUI() {
       soloScoreSubmitted = true;
       btnSoloLbSave.textContent = 'Saved!';
       soloLbStatus.textContent = res.rank
-        ? `🏆 Saved to Leaderboard! Ranked #${res.rank} overall!`
-        : '🏆 Score submitted to North Pole Leaderboard!';
+        ? `Saved to Leaderboard! Ranked #${res.rank} overall!`
+        : 'Score submitted to North Pole Leaderboard!';
       soloLbStatus.className = 'solo-lb-status';
     } catch (err) {
       btnSoloLbSave.disabled = false;
@@ -2494,7 +2533,7 @@ function updateMetersHUD() {
 
   // Vertical thermometer mercury fill
   const pPct = Math.round(bowling.powerNormalized * 100);
-  if (powerVal) powerVal.textContent = bowling.phase === 'aim' ? '—' : `${pPct}%${pPct >= 90 ? ' 💥' : ''}`;
+  if (powerVal) powerVal.textContent = bowling.phase === 'aim' ? '—' : `${pPct}%${pPct >= 90 ? '!' : ''}`;
   if (powerFill) {
     powerFill.style.height = bowling.phase === 'aim' ? '12%' : `${Math.max(10, pPct)}%`;
   }
@@ -2510,7 +2549,7 @@ function updateMetersHUD() {
     btnLaunch.classList.remove('power-phase');
     btnLaunch.disabled = onlineLocked;
   } else if (bowling.phase === 'power') {
-    if (launchStepLabel) launchStepLabel.textContent = 'THROW! (90%+ 💥)';
+    if (launchStepLabel) launchStepLabel.textContent = 'THROW! (90%+ SMASH)';
     btnLaunch.classList.add('power-phase');
     btnLaunch.disabled = onlineLocked;
   } else {
