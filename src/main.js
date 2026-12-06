@@ -1497,6 +1497,7 @@ function triggerSweep(needsRackReset = false, onDoneExtra = null) {
     standingToProtect,
     (z) => {
       elfManager.pushFallenWithSweeper(z, needsRackReset);
+      if (bowling) bowling.pushBallWithSweeper(z);
       bloodManager.smearWithSweeper(z);
     },
     () => {
